@@ -171,3 +171,31 @@ test("highlights the folder control and applies the suggested name in one click 
     expect.objectContaining({ method: "POST", body: JSON.stringify({ directory_name: "my-server-files-safe" }) }),
   ));
 });
+
+test("shows the fleet summary strip and verified backup metadata on server cards", async () => {
+  const recentBackupAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const body = url.endsWith("/server/state")
+      ? { state: "RUNNING", pid: 5512, exit_code: null, reason: "Running", started_at: new Date(Date.now() - 3 * 60 * 1000).toISOString(), profile_id: "server-1" }
+      : url.endsWith("/profiles")
+        ? [{ id: "server-1", name: "Survival", server_directory: "/srv/minecraft/survival", distribution: "paper", minecraft_version: "1.21.8", loader_version: null, paper_build: 205, is_fixture: false }]
+        : url.endsWith("/schedules")
+          ? []
+          : url.endsWith("/players")
+            ? { allowlist: { present: true, readable: true, players: [{ name: "Alex", uuid: null, level: null, reason: null }] }, operators: { present: false, readable: false, players: [] }, bans: { present: false, readable: false, players: [] } }
+            : url.endsWith("/backups")
+              ? [{ id: "bk-1", profile_id: "server-1", status: "completed", method: "world_archive", trigger: "manual", file_name: "survival.dedup.json", size_bytes: 2_097_152, duration_ms: 420, sha256: "abc", included_paths: ["world"], archive_available: true, result: "Verified", created_at: recentBackupAt, completed_at: recentBackupAt }]
+              : url.includes("/provision/versions/")
+                ? { distribution: "vanilla", versions: ["1.21.1"] }
+                : {};
+    return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
+  }));
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<MemoryRouter><QueryClientProvider client={client}><ServersPage /></QueryClientProvider></MemoryRouter>);
+
+  const fleet = await screen.findByLabelText("Server fleet summary");
+  expect(within(fleet).getByText("1 of 1")).toBeVisible();
+  expect(await screen.findByText(/5m ago · 2.0 MB/)).toBeVisible();
+});

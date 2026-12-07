@@ -1,10 +1,15 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, type DailySummaryFact, type DiagnosticCapture, type OverviewMetricPoint, type ProfileOverview } from "../../api/client";
 import { Button } from "../../components/Button";
+import { OverviewSkeleton } from "../../components/Skeleton";
+import { MetricBar, Sparkline } from "../../components/Sparkline";
+import { TpsGauge } from "../../components/TpsGauge";
 import { Tooltip } from "../../components/Tooltip";
-import { formatBytes } from "../../lib/format";
+import { VoxelEmblem } from "../../components/VoxelEmblem";
+import { toneForPercent } from "../../lib/metrics";
+import { formatBytes, formatRelativeTime, formatUptime } from "../../lib/format";
 import { PrerequisitesPanel } from "../extensions/PrerequisitesPanel";
 import { useServerScope } from "./scope";
 import { useRole } from "../shell/role";
@@ -14,35 +19,61 @@ function sampledTime(value: string | null): string {
   return value ? new Date(value).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "not yet sampled";
 }
 
-function Sparkline({ values, label, percent = false }: { values: Array<number | null>; label: string; percent?: boolean }) {
-  const present = values.filter((value): value is number => value != null);
-  if (!present.length) return <div className="sparkline sparkline--empty"><span>No samples yet</span></div>;
-  const lower = percent ? 0 : Math.min(...present);
-  const upperValue = percent ? 100 : Math.max(...present);
-  const upper = upperValue === lower ? lower + 1 : upperValue;
-  const points = present.map((value, index) => {
-    const x = present.length === 1 ? 80 : index * (160 / (present.length - 1));
-    const y = 42 - ((value - lower) / (upper - lower)) * 38;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  return <svg className="sparkline" viewBox="0 0 160 44" role="img" aria-label={label} preserveAspectRatio="none"><path d="M0 42 H160" /><polyline points={points} /></svg>;
+function tickHealthFor(tps: number | null | undefined): { label: string; tone: "ok" | "warn" | "danger" } | null {
+  if (tps == null) return null;
+  if (tps >= 19.5) return { label: "Smooth", tone: "ok" };
+  if (tps >= 17) return { label: "Busy", tone: "warn" };
+  return { label: "Strained", tone: "danger" };
 }
 
-function HistoryCard({ label, value, note, points, field, percent = false }: {
+function HistoryCard({ label, value, note, points, field, percent = false, barValue, formatValue }: {
   label: string;
   value: string;
   note: string;
   points: OverviewMetricPoint[];
   field: keyof OverviewMetricPoint;
   percent?: boolean;
+  barValue?: number;
+  formatValue?: (value: number) => string;
 }) {
-  return <article className="health-card"><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div><Sparkline values={points.map(point => typeof point[field] === "number" ? point[field] : null)} label={`${label} recent history`} percent={percent} /></article>;
+  return <article className="health-card">
+    <div>
+      <span>{label}</span>
+      <strong>{value}</strong>
+      <small>{note}</small>
+      {barValue != null && <MetricBar value={barValue} />}
+    </div>
+    <Sparkline
+      samples={points.map(point => ({
+        value: typeof point[field] === "number" ? point[field] : null,
+        at: point.at,
+      }))}
+      label={`${label} recent history`}
+      percent={percent}
+      formatValue={formatValue}
+    />
+  </article>;
 }
 
-function DailyFact({ title, fact, value = fact.label, detail = fact.detail }: { title: string; fact: DailySummaryFact; value?: string; detail?: string }) {
-  return <article className="daily-summary__fact">
+function DailyFact({
+  title,
+  fact,
+  value = fact.label,
+  detail = fact.detail,
+  tone = "neutral",
+  children,
+}: {
+  title: string;
+  fact: DailySummaryFact;
+  value?: string;
+  detail?: string;
+  tone?: "ok" | "warn" | "danger" | "neutral";
+  children?: ReactNode;
+}) {
+  return <article className={`daily-summary__fact daily-summary__fact--${tone}`}>
     <span>{title}</span>
     <strong>{value}</strong>
+    {children}
     <p>{detail}</p>
     <small><b>Evidence:</b> {fact.evidence}</small>
   </article>;
@@ -52,6 +83,7 @@ export function OverviewPage() {
   const scope = useServerScope();
   const owner = useRole() === "owner";
   const [copied, setCopied] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
   const [connectionHelpOpen, setConnectionHelpOpen] = useState(false);
   const [captureDuration, setCaptureDuration] = useState(30);
   const overview = useQuery({
@@ -91,21 +123,83 @@ export function OverviewPage() {
     window.setTimeout(() => setCopied(false), 1800);
   }
 
-  if (!data) return <section className="card"><p className="empty-note">Building the server overview…</p>{overview.error && <p className="error">{overview.error.message}</p>}</section>;
+  async function copyInvite() {
+    if (!data?.join.address) return;
+    const versionPart = scope.profile.minecraft_version ? ` ${scope.profile.minecraft_version}` : "";
+    const message = `Join ${scope.profile.name} (${serverSoftwareLabel(scope.profile)}${versionPart}) at ${data.join.address}`;
+    await navigator.clipboard.writeText(message);
+    setInviteCopied(true);
+    window.setTimeout(() => setInviteCopied(false), 1800);
+  }
+
+  if (!data) return <OverviewSkeleton error={overview.error} />;
 
   const current = data.metrics.current;
   const daily = data.daily_summary;
+  const tickHealth = tickHealthFor(data.performance.tps?.one_minute);
+  const onlineCount = data.players.online;
+  const samplePlayers = data.players.sample ?? [];
+  const extraPlayers = onlineCount != null && onlineCount > samplePlayers.length ? onlineCount - samplePlayers.length : 0;
 
   return <>
     <section className="card daily-summary" aria-labelledby="daily-summary-heading">
-      <div className="section-heading"><div><p className="eyebrow">At a glance</p><div className="heading-with-help"><h2 id="daily-summary-heading">Today on this server</h2><Tooltip label="How this summary chooses what to show">Each item names the recorded evidence behind it. The focus area shows only the most relevant warning or safe next task; detailed work stays in the linked workspace.</Tooltip></div></div><span>Live summary</span></div>
-      <div className="daily-summary__facts">
-        <DailyFact title="Playable state" fact={daily.playable} />
-        <DailyFact title="Join address" fact={daily.join} value={daily.join.address ?? daily.join.label} detail={daily.join.address ? `${daily.join.label}. ${daily.join.detail}` : daily.join.detail} />
-        <DailyFact title="Player capacity" fact={daily.players} />
-        <DailyFact title="Last verified backup" fact={daily.backup} detail={daily.backup.created_at ? `${new Date(daily.backup.created_at).toLocaleString()}. ${daily.backup.detail}` : daily.backup.detail} />
-        <DailyFact title="Next operation" fact={daily.next_operation} detail={daily.next_operation.at ? `${new Date(daily.next_operation.at).toLocaleString()}. ${daily.next_operation.detail}` : daily.next_operation.detail} />
+      <div className="section-heading">
+        <div>
+          <p className="eyebrow">At a glance</p>
+          <div className="heading-with-help">
+            <h2 id="daily-summary-heading">Today on this server</h2>
+            <Tooltip label="How this summary chooses what to show">Each item names the recorded evidence behind it. The focus area shows only the most relevant warning or safe next task; detailed work stays in the linked workspace.</Tooltip>
+          </div>
+        </div>
+        <div className="overview-live-pills">
+          {data.state.uptime_seconds != null && <span className="meta-pill">Up {formatUptime(data.state.uptime_seconds)}</span>}
+          {current.process_memory_bytes != null && <span className="meta-pill">JVM {formatBytes(current.process_memory_bytes)}</span>}
+          <span>Live summary</span>
+        </div>
       </div>
+      <div className="daily-summary__facts">
+        <DailyFact
+          title="Playable state"
+          fact={daily.playable}
+          tone={daily.playable.state === "playable" ? "ok" : daily.playable.state === "crashed" ? "danger" : "neutral"}
+        />
+        <DailyFact
+          title="Join address"
+          fact={daily.join}
+          value={daily.join.address ?? daily.join.label}
+          detail={daily.join.address ? `${daily.join.label}. ${daily.join.detail}` : daily.join.detail}
+          tone={daily.join.address ? "ok" : "warn"}
+        />
+        <DailyFact
+          title="Player capacity"
+          fact={daily.players}
+          tone={(daily.players.online ?? 0) > 0 ? "ok" : "neutral"}
+        >
+          {daily.players.online != null && daily.players.max > 0 && (
+            <MetricBar value={(daily.players.online / daily.players.max) * 100} tone="ok" />
+          )}
+        </DailyFact>
+        <DailyFact
+          title="Last verified backup"
+          fact={daily.backup}
+          detail={daily.backup.created_at ? `${formatRelativeTime(daily.backup.created_at)} (${new Date(daily.backup.created_at).toLocaleString()}). ${daily.backup.detail}` : daily.backup.detail}
+          tone={daily.backup.created_at ? "ok" : "warn"}
+        />
+        <DailyFact
+          title="Next operation"
+          fact={daily.next_operation}
+          detail={daily.next_operation.at ? `${formatRelativeTime(daily.next_operation.at)} (${new Date(daily.next_operation.at).toLocaleString()}). ${daily.next_operation.detail}` : daily.next_operation.detail}
+        />
+      </div>
+      {samplePlayers.length > 0 && (
+        <div className="online-players-strip" aria-label="Online players sample">
+          <span>Online now</span>
+          {samplePlayers.slice(0, 12).map(name => (
+            <span className="player-chip" key={name}><i aria-hidden="true" />{name}</span>
+          ))}
+          {extraPlayers > 0 && <span className="meta-pill">+{extraPlayers} more</span>}
+        </div>
+      )}
       <div className={`daily-summary__focus daily-summary__focus--${daily.focus.severity}`}>
         <div><span>{daily.focus.kind === "warning" ? "Most relevant warning" : "Recommended next step"}</span><strong>{daily.focus.title}</strong><p>{daily.focus.detail}</p><small><b>Evidence:</b> {daily.focus.evidence}</small></div>
         <Link className="button button--secondary button--small" to={daily.focus.to}>{daily.focus.kind === "warning" ? "Review warning" : "Open next step"}</Link>
@@ -114,9 +208,34 @@ export function OverviewPage() {
 
     <section className="join-card card" aria-labelledby="join-heading">
       <div><p className="eyebrow">Minecraft connection</p><h2 id="join-heading">Join this server</h2><p>Use this local-network address from a device on the same network. Blockstead never presents a guessed router or internet address as confirmed.</p></div>
-      {data.join.address
-        ? <div className="join-address"><code>{data.join.host}</code><span>Port <strong>{data.join.port}</strong></span><Button className="button--secondary button--small" onClick={() => void copyAddress()}>{copied ? "Copied" : "Copy address"}</Button></div>
-        : <div className="join-address join-address--unavailable"><strong>No local-network address detected</strong><span>Port <strong>{data.join.port}</strong></span></div>}
+      <div className="join-actions-col">
+        {data.join.address
+          ? <div className="join-address"><code>{data.join.host}</code><span>Port <strong>{data.join.port}</strong></span><Button className="button--secondary button--small" onClick={() => void copyAddress()}>{copied ? "Copied" : "Copy address"}</Button></div>
+          : <div className="join-address join-address--unavailable"><strong>No local-network address detected</strong><span>Port <strong>{data.join.port}</strong></span></div>}
+        {data.join.address && (
+          <Button className="button--quiet button--small" onClick={() => void copyInvite()}>
+            {inviteCopied ? "Invite copied" : "Copy invite"}
+          </Button>
+        )}
+      </div>
+      <div className={`mc-server-banner${data.state.value === "RUNNING" ? " mc-server-banner--live" : ""}`} aria-label="Minecraft server list preview">
+        <div className="mc-server-banner__icon">
+          <VoxelEmblem distribution={scope.profile.distribution} size={42} />
+        </div>
+        <div className="mc-server-banner__body">
+          <div className="mc-server-banner__top">
+            <strong>{scope.profile.name}</strong>
+            <span>{serverSoftwareLabel(scope.profile)}{scope.profile.minecraft_version ? ` ${scope.profile.minecraft_version}` : ""}</span>
+          </div>
+          <p>{daily.playable.label} · {data.join.address ?? "Local address pending"}</p>
+        </div>
+        <div className="mc-server-banner__signal">
+          <span>{data.players.online ?? 0}/{data.players.max}</span>
+          <span className="mc-ping-bars" aria-hidden="true">
+            <i /><i /><i /><i /><i />
+          </span>
+        </div>
+      </div>
       <small>{data.join.address ? <>Local address: <code>{data.join.address}</code>.{data.join.candidate_hosts.length > 1 && ` Other detected local addresses: ${data.join.candidate_hosts.slice(1, 3).join(", ")}.`}</> : "Connect the Blockstead computer to a local network, then try the connection check again."}</small>
       <div className={`connection-status connection-status--${data.join.public.state}`} id="connection-help">
         {data.join.public.state === "unavailable"
@@ -144,25 +263,39 @@ export function OverviewPage() {
     <section className="card" aria-labelledby="health-heading">
       <div className="section-heading"><div><p className="eyebrow">Recent trends</p><h2 id="health-heading">Server and host health</h2></div><span>{data.metrics.history.length} sample{data.metrics.history.length === 1 ? "" : "s"}</span></div>
       <div className="health-grid">
-        <HistoryCard label="Host CPU" value={`${current.cpu_percent.toFixed(0)}%`} note="Computer running Blockstead" points={data.metrics.history} field="cpu_percent" percent />
-        <HistoryCard label="Host memory" value={`${current.memory_percent.toFixed(0)}%`} note={`${formatBytes(current.memory_used_bytes)} of ${formatBytes(current.memory_total_bytes)}`} points={data.metrics.history} field="memory_percent" percent />
-        <HistoryCard label="Data disk" value={`${current.disk_percent.toFixed(0)}%`} note={`${formatBytes(current.disk_used_bytes)} of ${formatBytes(current.disk_total_bytes)}`} points={data.metrics.history} field="disk_percent" percent />
-        <HistoryCard label="World size" value={current.world_size_bytes != null ? formatBytes(current.world_size_bytes) : "—"} note="Recognized world folders" points={data.metrics.history} field="world_size_bytes" />
+        <HistoryCard label="Host CPU" value={`${current.cpu_percent.toFixed(0)}%`} note="Computer running Blockstead" points={data.metrics.history} field="cpu_percent" percent barValue={current.cpu_percent} />
+        <HistoryCard label="Host memory" value={`${current.memory_percent.toFixed(0)}%`} note={`${formatBytes(current.memory_used_bytes)} of ${formatBytes(current.memory_total_bytes)}`} points={data.metrics.history} field="memory_percent" percent barValue={current.memory_percent} />
+        <HistoryCard label="Data disk" value={`${current.disk_percent.toFixed(0)}%`} note={`${formatBytes(current.disk_used_bytes)} of ${formatBytes(current.disk_total_bytes)}`} points={data.metrics.history} field="disk_percent" percent barValue={current.disk_percent} />
+        <HistoryCard label="World size" value={current.world_size_bytes != null ? formatBytes(current.world_size_bytes) : "—"} note="Recognized world folders" points={data.metrics.history} field="world_size_bytes" formatValue={formatBytes} />
       </div>
       <small className="muted-note">Blockstead keeps up to seven days of once-per-minute host and world samples while a server is active. Tick evidence appears separately only when this profile exposes a supported source.</small>
     </section>
 
     <section className="card performance-panel" aria-labelledby="performance-heading">
-      <div className="section-heading"><div><p className="eyebrow">Evidence, not guesswork</p><h2 id="performance-heading">Tick performance</h2></div><Link to={`/servers/${scope.profile.id}/world-care`}>Open World Care</Link></div>
+      <div className="section-heading">
+        <div><p className="eyebrow">Evidence, not guesswork</p><h2 id="performance-heading">Tick performance</h2></div>
+        <div className="section-heading__aside">
+          {tickHealth && <span className={`tick-health tick-health--${tickHealth.tone}`}>{tickHealth.label}</span>}
+          <Link to={`/servers/${scope.profile.id}/world-care`}>Open World Care</Link>
+        </div>
+      </div>
       {data.performance.state === "unsupported"
         ? <p className="empty-note">{data.performance.detail}</p>
         : data.performance.tps || data.performance.mspt
           ? <>
             <div className="performance-grid">
-              <article><span>TPS · 1 minute</span><strong>{data.performance.tps?.one_minute?.toFixed(2) ?? "—"}</strong><small>Target is 20.00</small></article>
-              <article><span>TPS · 5 minutes</span><strong>{data.performance.tps?.five_minutes?.toFixed(2) ?? "—"}</strong><small>Longer trend</small></article>
-              <article><span>MSPT · 5 seconds</span><strong>{data.performance.mspt?.five_seconds?.toFixed(2) ?? "—"}</strong><small>Lower is better; under 50 ms supports 20 TPS</small></article>
-              <article><span>MSPT · 60 seconds</span><strong>{data.performance.mspt?.sixty_seconds?.toFixed(2) ?? "—"}</strong><small>Longer trend</small></article>
+              <article>
+                <span>TPS · 1 minute</span>
+                <div className="tps-gauge-row">
+                  <strong>{data.performance.tps?.one_minute?.toFixed(2) ?? "—"}</strong>
+                  {data.performance.tps?.one_minute != null && <TpsGauge tps={data.performance.tps.one_minute} />}
+                </div>
+                <small>Target is 20.00</small>
+                {data.performance.tps?.one_minute != null && <MetricBar value={(data.performance.tps.one_minute / 20) * 100} tone={data.performance.tps.one_minute >= 18 ? "ok" : data.performance.tps.one_minute >= 15 ? "warn" : "danger"} />}
+              </article>
+              <article><span>TPS · 5 minutes</span><strong>{data.performance.tps?.five_minutes?.toFixed(2) ?? "—"}</strong><small>Longer trend</small>{data.performance.tps?.five_minutes != null && <MetricBar value={(data.performance.tps.five_minutes / 20) * 100} tone={data.performance.tps.five_minutes >= 18 ? "ok" : data.performance.tps.five_minutes >= 15 ? "warn" : "danger"} />}</article>
+              <article><span>MSPT · 5 seconds</span><strong>{data.performance.mspt?.five_seconds?.toFixed(2) ?? "—"}</strong><small>Lower is better; under 50 ms supports 20 TPS</small>{data.performance.mspt?.five_seconds != null && <MetricBar value={(data.performance.mspt.five_seconds / 50) * 100} tone={toneForPercent((data.performance.mspt.five_seconds / 50) * 100, 75, 95)} />}</article>
+              <article><span>MSPT · 60 seconds</span><strong>{data.performance.mspt?.sixty_seconds?.toFixed(2) ?? "—"}</strong><small>Longer trend</small>{data.performance.mspt?.sixty_seconds != null && <MetricBar value={(data.performance.mspt.sixty_seconds / 50) * 100} tone={toneForPercent((data.performance.mspt.sixty_seconds / 50) * 100, 75, 95)} />}</article>
             </div>
             <small className="muted-note">Source: {data.performance.source}. Sampled every {data.performance.sampling_period_seconds} seconds; last response {sampledTime(data.performance.sampled_at)}. {data.performance.detail}</small>
           </>
@@ -190,7 +323,7 @@ export function OverviewPage() {
 
       <section className="card overview-activity" aria-labelledby="activity-heading">
         <div className="section-heading"><div><p className="eyebrow">Latest changes</p><h2 id="activity-heading">Recent activity</h2></div><span>{data.activity.length || "Quiet"}</span></div>
-        {data.activity.length ? <ul className="overview-list">{data.activity.map(event => <li key={event.id}><div><strong>{event.category.replaceAll("_", " ")}</strong><p>{event.detail}</p><small>{new Date(event.created_at).toLocaleString()}</small></div><Link to={`/activity?profile_id=${encodeURIComponent(scope.profile.id)}&incident=${encodeURIComponent(event.id)}#incident-story`}>View story</Link></li>)}</ul> : <p className="overview-clear">No recent activity has been recorded for this server.</p>}
+        {data.activity.length ? <ul className="overview-list">{data.activity.map(event => <li key={event.id}><div><strong>{event.category.replaceAll("_", " ")}</strong><p>{event.detail}</p><small title={new Date(event.created_at).toLocaleString()}>{formatRelativeTime(event.created_at)} · {new Date(event.created_at).toLocaleString()}</small></div><Link to={`/activity?profile_id=${encodeURIComponent(scope.profile.id)}&incident=${encodeURIComponent(event.id)}#incident-story`}>View story</Link></li>)}</ul> : <p className="overview-clear">No recent activity has been recorded for this server.</p>}
       </section>
     </div>
 

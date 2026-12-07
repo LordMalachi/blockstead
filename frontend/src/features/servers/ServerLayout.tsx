@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Navigate, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ProcessState, type Profile } from "../../api/client";
 import { useEventsConnected } from "../../api/useServerEvents";
 import { Button } from "../../components/Button";
+import { DistroBadge } from "../../components/DistroBadge";
+import { PageSkeleton } from "../../components/Skeleton";
+import { formatRelativeTime, formatUptime } from "../../lib/format";
 import { useRole } from "../shell/role";
 import { scopeFor } from "./scope";
 import { serverSoftwareIdentity } from "./server-version";
@@ -19,6 +22,15 @@ export function ServerLayout() {
   const eventsConnected = useEventsConnected();
   const state = useQuery({ queryKey: ["state"], queryFn: () => api<ProcessState>("/server/state"), refetchInterval: eventsConnected ? false : 1000 });
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: () => api<Profile[]>("/profiles") });
+  const [now, setNow] = useState(() => Date.now());
+  const startedAt = state.data?.started_at;
+  const isStateRunning = state.data?.state === "RUNNING" && Boolean(startedAt);
+  useEffect(() => {
+    if (!isStateRunning) return;
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [isStateRunning, startedAt]);
+
   const action = useMutation({
     mutationFn: ({ endpoint, body }: { endpoint: string; body?: object }) => api<unknown>(endpoint, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
     onSuccess: () => {
@@ -31,11 +43,14 @@ export function ServerLayout() {
   });
 
   const profile = profiles.data?.find(entry => entry.id === profileId);
-  if (!profiles.data) return <section className="card"><p className="empty-note">Opening this server…</p></section>;
+  if (!profiles.data) return <PageSkeleton label="Opening this server…" />;
   if (!profile) return <Navigate to="/servers" replace />;
 
   const snapshot = state.data ?? { state: "UNKNOWN" as const, pid: null, exit_code: null, reason: "Checking server state" };
   const scope = scopeFor(profile, snapshot, profiles.data);
+  const uptimeSeconds = scope.isActive && scope.running && snapshot.started_at && !Number.isNaN(Date.parse(snapshot.started_at))
+    ? Math.max(0, Math.floor((now - Date.parse(snapshot.started_at)) / 1000))
+    : null;
 
   return <>
     <section className={`hero hero--${scope.state.toLowerCase()}`}>
@@ -43,7 +58,14 @@ export function ServerLayout() {
         <p className="eyebrow">{serverSoftwareIdentity(profile)} · Minecraft {profile.minecraft_version ?? "version not recorded"}</p>
         <h1>{profile.name}</h1>
         <p>{scope.reason}</p>
-        <div className="hero-status"><span className="hero-state"><i aria-hidden="true" />Server {scope.state.toLowerCase()}</span>{scope.pid != null && <span>PID {scope.pid}</span>}</div>
+        <div className="hero-status">
+          <span className="hero-state"><i aria-hidden="true" />Server {scope.state.toLowerCase()}</span>
+          <DistroBadge distribution={profile.distribution} version={profile.minecraft_version} />
+          {uptimeSeconds != null && <span>Up {formatUptime(uptimeSeconds)}</span>}
+          {scope.isActive && snapshot.started_at && <span>Started {formatRelativeTime(snapshot.started_at, now)}</span>}
+          {scope.pid != null && <span>PID {scope.pid}</span>}
+          {scope.exitCode != null && <span>Exit {scope.exitCode}</span>}
+        </div>
       </div>
       <div className="hero-actions">
         <label>Active server<select value={profile.id} onChange={event => { void navigate(`/servers/${event.target.value}/${section}`); }}>{profiles.data.map(entry => <option key={entry.id} value={entry.id}>{entry.name} · {entry.distribution}</option>)}</select></label>

@@ -7,7 +7,16 @@ import { initTheme } from "./lib/theme";
 import "./styles/index.css";
 
 initTheme();
-const client = new QueryClient({ defaultOptions: { queries: { retry: 1 }, mutations: { retry: false } } });
+const client = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      staleTime: 10_000,
+      refetchIntervalInBackground: false,
+    },
+    mutations: { retry: false },
+  },
+});
 createRoot(document.getElementById("root")!).render(<StrictMode><QueryClientProvider client={client}><BrowserRouter><App /></BrowserRouter></QueryClientProvider></StrictMode>);
 
 // Registering this makes the dashboard installable; the worker itself never

@@ -19,7 +19,8 @@ import {
   type SharedMapView,
 } from "../../api/client";
 import { Button } from "../../components/Button";
-import { FieldNotice, useFieldErrors } from "../../components/FieldError";
+import { FieldNotice } from "../../components/FieldError";
+import { useFieldErrors } from "../../components/useFieldErrors";
 import { NavIcon } from "../../components/NavIcon";
 import { Tooltip } from "../../components/Tooltip";
 import { formatBytes } from "../../lib/format";

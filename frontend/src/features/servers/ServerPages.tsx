@@ -1,4 +1,5 @@
 import { lazy, Suspense } from "react";
+import { PageSkeleton } from "../../components/Skeleton";
 import { useServerScope } from "./scope";
 
 const BackupsPanel = lazy(() =>
@@ -33,7 +34,7 @@ const WorldCareWorkspace = lazy(() =>
 );
 
 function SectionFallback() {
-  return <section className="card"><p className="empty-note">Loading section…</p></section>;
+  return <PageSkeleton label="Loading section…" />;
 }
 
 export function PlayersPage() {

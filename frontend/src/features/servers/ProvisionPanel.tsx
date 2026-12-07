@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ProvisionResult, type ProvisionVersions } from "../../api/client";
 import { Button } from "../../components/Button";
-import { FieldNotice, useFieldErrors } from "../../components/FieldError";
+import { FieldNotice } from "../../components/FieldError";
+import { useFieldErrors } from "../../components/useFieldErrors";
 import { describeServerDirectoryName, normalizeServerDirectoryName } from "../../lib/server-directory";
 
 const loaderOptions = [

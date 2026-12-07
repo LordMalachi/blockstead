@@ -1,15 +1,24 @@
 import { useEffect, useState } from "react";
 
-export type ThemePreference = "system" | "light" | "dark";
-export type ResolvedTheme = "light" | "dark";
+export type ThemePreference = "system" | "light" | "dark" | "nether" | "end";
+export type ResolvedTheme = "light" | "dark" | "nether" | "end";
 
 const STORAGE_KEY = "blockstead-theme";
 const listeners = new Set<(pref: ThemePreference) => void>();
 
+const THEME_META_COLORS: Record<ResolvedTheme, string> = {
+  light: "#2f684d",
+  dark: "#0c1410",
+  nether: "#1a0f0e",
+  end: "#120e1b",
+};
+
 function readStoredPreference(): ThemePreference {
   try {
     const raw = window.localStorage?.getItem(STORAGE_KEY);
-    if (raw === "light" || raw === "dark" || raw === "system") return raw;
+    if (raw === "light" || raw === "dark" || raw === "nether" || raw === "end" || raw === "system") {
+      return raw;
+    }
   } catch {
     // Ignore storage access errors in restricted browser contexts.
   }
@@ -25,7 +34,7 @@ function writeStoredPreference(pref: ThemePreference): void {
 }
 
 export function resolveTheme(pref: ThemePreference): ResolvedTheme {
-  if (pref === "light" || pref === "dark") return pref;
+  if (pref === "light" || pref === "dark" || pref === "nether" || pref === "end") return pref;
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
@@ -37,7 +46,11 @@ export function applyTheme(pref: ThemePreference): ResolvedTheme {
   if (typeof document !== "undefined") {
     document.documentElement.dataset.theme = resolved;
     document.documentElement.dataset.themePreference = pref;
-    document.documentElement.style.colorScheme = resolved;
+    document.documentElement.style.colorScheme = resolved === "light" ? "light" : "dark";
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute("content", THEME_META_COLORS[resolved]);
+    }
   }
   return resolved;
 }

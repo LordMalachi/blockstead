@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { api, getCsrf, setOnAuthExpired, type AppRole, type Session } from "./api/client";
+import { OverviewSkeleton, PageSkeleton } from "./components/Skeleton";
 import { AuthPage } from "./features/auth/AuthPage";
 import { WalkthroughProvider } from "./features/help/Walkthrough";
-import { OverviewPage } from "./features/servers/OverviewPage";
 import { ServerLayout } from "./features/servers/ServerLayout";
 import {
   BackupsPage,
@@ -19,6 +19,9 @@ import { ServersPage } from "./features/servers/ServersPage";
 import { AppShell } from "./features/shell/AppShell";
 import { useRole } from "./features/shell/role";
 
+const OverviewPage = lazy(() =>
+  import("./features/servers/OverviewPage").then(mod => ({ default: mod.OverviewPage })),
+);
 const ConsolePage = lazy(() =>
   import("./features/console/ConsolePage").then(mod => ({ default: mod.ConsolePage })),
 );
@@ -35,12 +38,8 @@ const HelpPage = lazy(() =>
   import("./features/help/HelpPage").then(mod => ({ default: mod.HelpPage })),
 );
 
-function RouteFallback() {
-  return <section className="card"><p className="empty-note">Loading…</p></section>;
-}
-
 function LazyRoute({ children }: { children: ReactNode }) {
-  return <Suspense fallback={<RouteFallback />}>{children}</Suspense>;
+  return <Suspense fallback={<PageSkeleton />}>{children}</Suspense>;
 }
 
 type View = "loading" | "setup" | "login" | "dashboard";
@@ -65,7 +64,7 @@ export default function App() {
       <Route path="servers" element={<ServersPage />} />
       <Route path="servers/:profileId" element={<ServerLayout />}>
         <Route index element={<Navigate to="overview" replace />} />
-        <Route path="overview" element={<OverviewPage />} />
+        <Route path="overview" element={<Suspense fallback={<OverviewSkeleton />}><OverviewPage /></Suspense>} />
         <Route path="console" element={<OwnerRoute><LazyRoute><ConsolePage /></LazyRoute></OwnerRoute>} />
         <Route path="players" element={<PlayersPage />} />
         <Route path="mods" element={<OwnerRoute><ModsPage /></OwnerRoute>} />

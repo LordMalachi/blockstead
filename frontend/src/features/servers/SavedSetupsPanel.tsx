@@ -2,7 +2,8 @@ import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Profile, type SavedSetup, type SavedSetupSwitchReview, type SavedSetupVariantReview } from "../../api/client";
 import { Button } from "../../components/Button";
-import { FieldNotice, useFieldErrors } from "../../components/FieldError";
+import { FieldNotice } from "../../components/FieldError";
+import { useFieldErrors } from "../../components/useFieldErrors";
 import { describeServerDirectoryName, normalizeServerDirectoryName } from "../../lib/server-directory";
 
 const distributions = ["vanilla", "paper", "fabric", "forge", "quilt", "neoforge"];

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { vi } from "vitest";
 import type { LogEvent } from "../../api/client";
 import { ConsolePage } from "./ConsolePage";
@@ -34,7 +34,19 @@ vi.mock("../servers/scope", () => ({
   }),
 }));
 
-function renderConsole(fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ commands: [] }), { status: 200 })))) {
+function renderConsole(
+  fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const body = url.endsWith("/players")
+      ? {
+          allowlist: { present: false, readable: false, players: [] },
+          operators: { present: false, readable: false, players: [] },
+          bans: { present: false, readable: false, players: [] },
+        }
+      : { commands: [] };
+    return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+  }),
+) {
   vi.stubGlobal("fetch", fetchMock);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return {
@@ -88,4 +100,52 @@ test("navigates sent raw command history with ArrowUp and ArrowDown", () => {
   expect(input).toHaveValue("say second");
   fireEvent.keyDown(input, { key: "ArrowDown" });
   expect(input).toHaveValue("");
+});
+
+test("toggles line wrap and clears empty search filters cleanly", () => {
+  renderConsole();
+  const log = screen.getByRole("log");
+  expect(log).not.toHaveClass("log--nowrap");
+
+  fireEvent.click(screen.getByRole("button", { name: "No wrap" }));
+  expect(log).toHaveClass("log--nowrap");
+  expect(screen.getByRole("button", { name: "Wrap lines" })).toBeVisible();
+
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter console logs" }), {
+    target: { value: "definitely-not-in-logs" },
+  });
+  expect(screen.getByText(/No log lines match/i)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+  expect(screen.getByRole("log")).toHaveTextContent("Done!");
+});
+
+test("sends quick world commands and inline broadcasts cleanly", async () => {
+  const { fetchMock } = renderConsole();
+
+  fireEvent.click(screen.getByRole("button", { name: "Set day" }));
+  await waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/server/command",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ command: "time set day" }),
+      }),
+    ),
+  );
+
+  await waitFor(() => expect(screen.getByRole("button", { name: "Broadcast" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Broadcast" }));
+  fireEvent.change(screen.getByLabelText("Broadcast message"), {
+    target: { value: "Backup starting in 1 minute" },
+  });
+  fireEvent.submit(screen.getByLabelText("Broadcast message").closest("form")!);
+  await waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/server/command",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ command: "say Backup starting in 1 minute" }),
+      }),
+    ),
+  );
 });

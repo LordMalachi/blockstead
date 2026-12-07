@@ -9,6 +9,7 @@ import { NavIcon } from "../../components/NavIcon";
 import { StatusBadge } from "../../components/StatusBadge";
 import { useTheme, type ThemePreference } from "../../lib/theme";
 import { scopeFor } from "../servers/scope";
+import { QuickJumpModal } from "./QuickJumpModal";
 import { UpdateNotice } from "./UpdateNotice";
 import { RoleContext } from "./role";
 
@@ -46,9 +47,30 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
   useEffect(() => { if (profileId) setRecentId(profileId); }, [profileId]);
   const eventsConnected = useServerEvents();
   const [themePref, setThemePref] = useTheme();
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setQuickJumpOpen(open => !open);
+        return;
+      }
+      if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const target = event.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+        event.preventDefault();
+        setQuickJumpOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const state = useQuery({ queryKey: ["state"], queryFn: () => api<ProcessState>("/server/state"), refetchInterval: eventsConnected ? false : 1000 });
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: () => api<Profile[]>("/profiles") });
-  const notifications = useQuery({ queryKey: ["notifications"], queryFn: () => api<LocalNotifications>("/notifications"), refetchInterval: 30_000 });
+  const notifications = useQuery({ queryKey: ["notifications"], queryFn: () => api<LocalNotifications>("/notifications"), refetchInterval: eventsConnected ? 60_000 : 30_000 });
   const profile = profiles.data?.find(entry => entry.id === (profileId || recentId));
   // On narrow screens the sidebar becomes a horizontally scrolling row; without
   // this, landing on a page whose nav item sits off-screen gives no clue where
@@ -71,20 +93,40 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
     <header className="topbar">
       <NavLink className="brand" to="/servers" aria-label="Blockstead home"><BrandMark /><span className="brand-copy">Blockstead<small>Minecraft server care</small></span></NavLink>
       {scope && <div className="server-summary"><span className="summary-label">{scope.profile.name}</span><StatusBadge state={scope.state} /></div>}
-      <label className={`theme-control${scope ? "" : " theme-control--alone"}`}>
-        <span className="sr-only">Color theme</span>
-        <select
-          aria-label="Color theme"
-          className="theme-select"
-          value={themePref}
-          onChange={event => setThemePref(event.target.value as ThemePreference)}
+      <div className={`topbar-tools${scope ? "" : " topbar-tools--alone"}`}>
+        <button
+          type="button"
+          className="quick-jump-trigger"
+          aria-label="Quick jump"
+          onClick={() => setQuickJumpOpen(true)}
         >
-          <option value="system">Theme: System</option>
-          <option value="light">Theme: Light</option>
-          <option value="dark">Theme: Dark Forest</option>
-        </select>
-      </label>
-      <Button className="button--quiet sign-out" onClick={() => void logout()}>Sign out</Button>
+          <span>Quick jump</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <span
+          className={`live-pill${eventsConnected ? " live-pill--on" : ""}`}
+          title={eventsConnected ? "Live push updates connected" : "Using periodic polling"}
+        >
+          <i aria-hidden="true" />
+          {eventsConnected ? "Live" : "Sync"}
+        </span>
+        <label className="theme-control">
+          <span className="sr-only">Color theme</span>
+          <select
+            aria-label="Color theme"
+            className="theme-select"
+            value={themePref}
+            onChange={event => setThemePref(event.target.value as ThemePreference)}
+          >
+            <option value="system">Theme: System</option>
+            <option value="light">Theme: Overworld Paper</option>
+            <option value="dark">Theme: Dark Forest</option>
+            <option value="nether">Theme: Nether Ember</option>
+            <option value="end">Theme: End Amethyst</option>
+          </select>
+        </label>
+        <Button className="button--quiet sign-out" onClick={() => void logout()}>Sign out</Button>
+      </div>
     </header>
     <div className="layout">
       <aside className="sidebar">
@@ -105,5 +147,12 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
         <footer className="app-footer"><BrandMark small /><p><strong>Blockstead</strong><br />Quiet, local care for your Minecraft world.</p></footer>
       </main>
     </div>
+    <QuickJumpModal
+      open={quickJumpOpen}
+      onClose={() => setQuickJumpOpen(false)}
+      role={role}
+      profiles={profiles.data ?? []}
+      onSelectTheme={setThemePref}
+    />
   </div></RoleContext.Provider>;
 }

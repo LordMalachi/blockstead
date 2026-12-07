@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type NotificationPreferences, type PlayerAction, type RosterEntry, type RosterView } from "../../api/client";
 import { Button } from "../../components/Button";
+import { MetricBar } from "../../components/Sparkline";
 import { useRole } from "../shell/role";
 
 const ACTIONS: { value: PlayerAction; label: string }[] = [
@@ -170,6 +171,12 @@ export function PlayersPanel({ profileId, running }: { profileId: string; runnin
   }, [roster.data, search, filter]);
 
   const showAvatars = preferences.data?.show_player_avatars ?? false;
+  const onlineEntriesCount = entries.filter(isConsideredOnline).length;
+  const allowlistedCount = entries.filter(entry => entry.allowlisted).length;
+  const operatorsCount = entries.filter(entry => entry.operator).length;
+  const bannedCount = entries.filter(entry => entry.banned).length;
+  const liveOnline = roster.data?.status_available && roster.data.online_count != null ? roster.data.online_count : null;
+  const maxPlayers = roster.data?.max_players ?? null;
 
   return <section className="card players-workspace" id="players">
     <div className="section-heading"><div><p className="eyebrow">Player management</p><h2>Players</h2></div>
@@ -184,6 +191,18 @@ export function PlayersPanel({ profileId, running }: { profileId: string; runnin
     {roster.isLoading ? <p className="empty-note">Loading players…</p>
       : roster.error ? <p className="error" role="alert">{roster.error.message}</p>
         : <>
+          <dl className="players-summary" aria-label="Roster summary">
+            <div>
+              <dt>Online now</dt>
+              <dd>{liveOnline != null ? `${liveOnline}${maxPlayers != null ? ` / ${maxPlayers}` : ""}` : onlineEntriesCount}</dd>
+              {liveOnline != null && maxPlayers != null && maxPlayers > 0 && (
+                <MetricBar value={(liveOnline / maxPlayers) * 100} tone="ok" />
+              )}
+            </div>
+            <div><dt>Allowlisted</dt><dd>{allowlistedCount}</dd></div>
+            <div><dt>Operators</dt><dd>{operatorsCount}</dd></div>
+            <div><dt>Banned</dt><dd>{bannedCount}</dd></div>
+          </dl>
           <div className="roster-toolbar">
             <label className="roster-search">Search players<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Player name" /></label>
             <div className="history-filter" role="group" aria-label="Filter players">

@@ -13,7 +13,7 @@ import {
 import { Button } from "../../components/Button";
 import { NavIcon } from "../../components/NavIcon";
 import { Tooltip } from "../../components/Tooltip";
-import { formatBytes } from "../../lib/format";
+import { formatBytes, formatRelativeTime } from "../../lib/format";
 import { useEventsConnected } from "../../api/useServerEvents";
 
 function formatWhen(value: string): string {
@@ -37,6 +37,14 @@ function retentionSummary(policy?: BackupPolicy): string {
     policy.max_total_mb == null ? null : `${policy.max_total_mb.toLocaleString()} MB`,
   ].filter(Boolean);
   return rules.length ? rules.join(" · ") : "No automatic limit";
+}
+
+function archiveFormatLabel(fileName: string | null): string | null {
+  if (!fileName) return null;
+  if (fileName.endsWith(".dedup.json")) return "Dedup snapshot";
+  if (fileName.endsWith(".tar.gz")) return "Gzip tar";
+  if (fileName.endsWith(".tar")) return "Uncompressed tar";
+  return null;
 }
 
 function statusLabel(record: BackupRecord): string {
@@ -284,6 +292,25 @@ export function BackupsPanel({
             <i aria-hidden="true" />{!historyReady ? backups.error ? "Protection unknown" : "Checking protection" : lastSuccess ? "World protected" : "First backup needed"}
           </span>
         </div>
+        {policy.data && (
+          <div className="backup-mode-chips" aria-label="Active storage rules">
+            <span className="meta-pill">
+              {policy.data.deduplicate
+                ? "Deduplicated snapshots"
+                : policy.data.compression === "fast"
+                  ? "Fast gzip"
+                  : policy.data.compression === "balanced"
+                    ? "Balanced gzip"
+                    : "Uncompressed tar"}
+            </span>
+            {policy.data.exclude_caches && <span className="meta-pill">Caches excluded</span>}
+            {policy.data.redundancy_enabled && policy.data.destinations.length > 0 && (
+              <span className="meta-pill">
+                {policy.data.destinations.length} mirror{policy.data.destinations.length === 1 ? "" : "s"}
+              </span>
+            )}
+          </div>
+        )}
       </div>
       <div className="workspace-stats" aria-label="Recent backup summary">
         <article><span>Last protected</span><strong>{!historyReady ? "—" : lastSuccess ? formatWhen(lastSuccess.created_at) : "Not yet"}</strong><small>{!historyReady ? "checking history" : lastSuccess ? "verified archive" : "create your first copy"}</small></article>
@@ -395,7 +422,14 @@ export function BackupsPanel({
                   <span className={`backup-record__rail backup-record__rail--${record.status}${record.status === "completed" && !record.archive_available ? " backup-record__rail--missing" : ""}`} aria-hidden="true" />
                   <div className="backup-record__main">
                     <div className="backup-record__heading">
-                      <div><strong>{formatWhen(record.created_at)}</strong>{index === 0 && historyFilter === "all" && <span className="backup-record__newest">Newest</span>}</div>
+                      <div className="backup-record__title">
+                        <strong>{formatWhen(record.created_at)}</strong>
+                        <span className="backup-record__age">{formatRelativeTime(record.created_at)}</span>
+                        {index === 0 && historyFilter === "all" && <span className="backup-record__newest">Newest</span>}
+                        {archiveFormatLabel(record.file_name) && (
+                          <span className="backup-format-tag">{archiveFormatLabel(record.file_name)}</span>
+                        )}
+                      </div>
                       <span className={`backup-status backup-status--${record.status}${record.status === "completed" && !record.archive_available ? " backup-status--missing" : ""}`}>{statusLabel(record)}</span>
                     </div>
                     <p>{record.result}</p>

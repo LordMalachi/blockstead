@@ -2,7 +2,8 @@ import { useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type CatalogProject, type CatalogSearch, type ModpackInstallResult } from "../../api/client";
 import { Button } from "../../components/Button";
-import { FieldNotice, useFieldErrors } from "../../components/FieldError";
+import { FieldNotice } from "../../components/FieldError";
+import { useFieldErrors } from "../../components/useFieldErrors";
 import { describeServerDirectoryName, normalizeServerDirectoryName } from "../../lib/server-directory";
 
 export function ModpacksPanel({ stopped, onCreated }: { stopped: boolean; onCreated: (profileId: string) => void }) {

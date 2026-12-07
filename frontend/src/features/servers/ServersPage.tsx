@@ -1,42 +1,128 @@
-import { useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, apiUpload, type ImportScan, type ImportUploadResult, type ImportUploadStartResult, type PlayersView, type ProcessState, type Profile, type ProfileDeleteResult, type ProfileRemovalReview, type Schedule } from "../../api/client";
+import { api, apiUpload, type BackupRecord, type ImportScan, type ImportUploadResult, type ImportUploadStartResult, type PlayersView, type ProcessState, type Profile, type ProfileDeleteResult, type ProfileRemovalReview, type Schedule } from "../../api/client";
 import { useEventsConnected } from "../../api/useServerEvents";
 import { Button } from "../../components/Button";
-import { FieldNotice, useFieldErrors } from "../../components/FieldError";
+import { DistroBadge } from "../../components/DistroBadge";
+import { FieldNotice } from "../../components/FieldError";
+import { PageSkeleton } from "../../components/Skeleton";
 import { StatusBadge } from "../../components/StatusBadge";
-import { formatBytes } from "../../lib/format";
+import { VoxelEmblem } from "../../components/VoxelEmblem";
+import { useFieldErrors } from "../../components/useFieldErrors";
+import { formatBytes, formatRelativeTime, formatUptime } from "../../lib/format";
 import { uploadBatches } from "../../lib/upload";
-import { ModpacksPanel } from "../extensions/ModpacksPanel";
 import { FirstServerChooser, type FirstServerPath } from "./FirstServerChooser";
 import { scopeFor, type ServerScope } from "./scope";
-import { ProvisionPanel } from "./ProvisionPanel";
-import { SavedSetupsPanel } from "./SavedSetupsPanel";
 import { useRole } from "../shell/role";
 import { normalizeServerDirectoryName } from "../../lib/server-directory";
+
+const ModpacksPanel = lazy(() =>
+  import("../extensions/ModpacksPanel").then(mod => ({ default: mod.ModpacksPanel })),
+);
+const ProvisionPanel = lazy(() =>
+  import("./ProvisionPanel").then(mod => ({ default: mod.ProvisionPanel })),
+);
+const SavedSetupsPanel = lazy(() =>
+  import("./SavedSetupsPanel").then(mod => ({ default: mod.SavedSetupsPanel })),
+);
 
 const folderInputProps: Record<string, string> = { webkitdirectory: "" };
 
 function nextScheduled(schedule: Schedule | undefined): string {
-  const upcoming = schedule?.next_executions[0];
+  const upcoming = schedule?.next_executions?.[0];
   if (!upcoming) return "No schedule";
   const at = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(new Date(upcoming.at));
   return `${upcoming.label} ${at}`;
 }
 
-function ServerCard({ scope, allowlist, schedule, onAction, onRemove, owner }: { scope: ServerScope; allowlist: number | null; schedule: Schedule | undefined; onAction: (endpoint: string, body?: object) => void; onRemove: (profile: Profile) => void; owner: boolean }) {
+function latestVerifiedBackup(backups: BackupRecord[] | undefined): { latest: BackupRecord | null; availableCount: number; ready: boolean } {
+  if (!Array.isArray(backups)) return { latest: null, availableCount: 0, ready: false };
+  const available = backups.filter(entry => entry.status === "completed" && entry.archive_available);
+  return { latest: available[0] ?? null, availableCount: available.length, ready: true };
+}
+
+function earliestSchedule(schedules: Schedule[] | undefined): { label: string; at: string; profileId: string } | null {
+  if (!Array.isArray(schedules)) return null;
+  let earliest: { label: string; at: string; time: number; profileId: string } | null = null;
+  for (const schedule of schedules) {
+    const first = schedule.next_executions?.[0];
+    if (!first) continue;
+    const time = Date.parse(first.at);
+    if (Number.isNaN(time)) continue;
+    if (!earliest || time < earliest.time) {
+      earliest = { label: first.label, at: first.at, time, profileId: schedule.profile_id };
+    }
+  }
+  return earliest ? { label: earliest.label, at: earliest.at, profileId: earliest.profileId } : null;
+}
+
+function ServerCard({
+  scope,
+  allowlist,
+  schedule,
+  backups,
+  uptimeSeconds,
+  onAction,
+  onRemove,
+  owner,
+}: {
+  scope: ServerScope;
+  allowlist: number | null;
+  schedule: Schedule | undefined;
+  backups: BackupRecord[] | undefined;
+  uptimeSeconds: number | null;
+  onAction: (endpoint: string, body?: object) => void;
+  onRemove: (profile: Profile) => void;
+  owner: boolean;
+}) {
   const { profile } = scope;
-  return <article className="server-card">
+  const backupSummary = latestVerifiedBackup(backups);
+  const loaderLabel = profile.loader_version
+    ? `${profile.distribution} ${profile.loader_version}`
+    : profile.paper_build != null
+      ? `build ${profile.paper_build}`
+      : null;
+
+  return <article className={`server-card server-card--${scope.state.toLowerCase()}`}>
     <div className="server-card__head">
-      <div><h3><Link to={`/servers/${profile.id}/overview`}>{profile.name}</Link></h3><p>{profile.distribution}{profile.loader_version ? ` ${profile.loader_version}` : ""} · {profile.minecraft_version ?? "version unknown"}</p></div>
+      <div className="server-card__title-row">
+        <VoxelEmblem distribution={profile.distribution} size={36} />
+        <div>
+          <h3><Link to={`/servers/${profile.id}/overview`}>{profile.name}</Link></h3>
+          <div className="server-card__meta">
+            <DistroBadge distribution={profile.distribution} version={profile.minecraft_version} />
+            {loaderLabel && <span>{loaderLabel}</span>}
+            {uptimeSeconds != null && <span className="server-card__uptime">Up {formatUptime(uptimeSeconds)}</span>}
+          </div>
+        </div>
+      </div>
       <StatusBadge state={scope.state} />
     </div>
     <dl className="server-card__facts">
       <div><dt>Allowlist</dt><dd>{allowlist ?? "—"}</dd></div>
       <div><dt>Next schedule</dt><dd>{nextScheduled(schedule)}</dd></div>
-      <div><dt>Last backup</dt><dd>No history yet</dd></div>
+      <div>
+        <dt>Last backup</dt>
+        <dd>
+          {!backupSummary.ready
+            ? "Checking…"
+            : backupSummary.latest
+              ? <span title={new Date(backupSummary.latest.created_at).toLocaleString()}>
+                  {formatRelativeTime(backupSummary.latest.created_at)}
+                  {backupSummary.latest.size_bytes != null ? ` · ${formatBytes(backupSummary.latest.size_bytes)}` : ""}
+                  {backupSummary.availableCount > 1 ? ` (${backupSummary.availableCount})` : ""}
+                </span>
+              : <span className="server-card__warn">No verified backup</span>}
+        </dd>
+      </div>
     </dl>
+    <div className="server-card__quicklinks" aria-label={`${profile.name} quick links`}>
+      {owner && <Link to={`/servers/${profile.id}/console`}>Console</Link>}
+      <Link to={`/servers/${profile.id}/players`}>Players</Link>
+      <Link to={`/servers/${profile.id}/backups`}>Backups</Link>
+      {owner && <Link to={`/servers/${profile.id}/settings`}>Settings</Link>}
+    </div>
     {owner && <div className="server-card__actions">
       {scope.isActive && ["RUNNING", "STARTING", "DEGRADED"].includes(scope.state)
         ? <Button className="button--secondary" onClick={() => onAction("/server/stop")}>Stop safely</Button>
@@ -86,6 +172,17 @@ export function ServersPage() {
   const rosters = useQueries({
     queries: (profiles.data ?? []).map(profile => ({ queryKey: ["players", profile.id], queryFn: () => api<PlayersView>(`/profiles/${profile.id}/players`) })),
   });
+  const backupsQueries = useQueries({
+    queries: (profiles.data ?? []).map(profile => ({ queryKey: ["backups", profile.id], queryFn: () => api<BackupRecord[]>(`/profiles/${profile.id}/backups`) })),
+  });
+  const [now, setNow] = useState(() => Date.now());
+  const snapshotStartedAt = state.data?.started_at;
+  const snapshotRunning = state.data?.state === "RUNNING" && Boolean(snapshotStartedAt);
+  useEffect(() => {
+    if (!snapshotRunning) return;
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [snapshotRunning, snapshotStartedAt]);
   const action = useMutation({
     mutationFn: ({ endpoint, body }: { endpoint: string; body?: object }) => api<unknown>(endpoint, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
     onSuccess: () => {
@@ -180,15 +277,62 @@ export function ServersPage() {
     ? normalizeServerDirectoryName(uploadDirectoryOverride ?? (uploadFiles[0].webkitRelativePath.split("/")[0] || importName))
     : "";
 
+  const scopes = list.map(profile => scopeFor(profile, snapshot, list));
+  const activeScope = scopes.find(item => item.isActive && ["RUNNING", "STARTING", "DEGRADED", "STOPPING"].includes(item.state));
+  const activeUptimeSeconds = snapshot.state === "RUNNING" && snapshot.started_at && !Number.isNaN(Date.parse(snapshot.started_at))
+    ? Math.max(0, Math.floor((now - Date.parse(snapshot.started_at)) / 1000))
+    : null;
+  const settledBackupSummaries = backupsQueries.map(entry => latestVerifiedBackup(entry.data));
+  const backupsSettled = settledBackupSummaries.every(summary => summary.ready);
+  const protectedCount = settledBackupSummaries.filter(summary => summary.latest !== null).length;
+  const upcomingSchedule = earliestSchedule(schedules.data);
+
   return <>
     <section className="page-head">
       <div><p className="eyebrow">Your servers</p><h1>Servers</h1><p>Every Minecraft world Blockstead looks after on this computer. Open one to reach its console, players, schedule, and settings.</p></div>
     </section>
     {notice && <div className="error page-notice" role="alert">{notice}</div>}
-    {list.length > 0 && <div className="server-grid">{list.map((profile, index) => <ServerCard key={profile.id} scope={scopeFor(profile, snapshot, list)} allowlist={rosters[index]?.data?.allowlist.readable ? rosters[index].data.allowlist.players.length : null} schedule={schedules.data?.find(entry => entry.profile_id === profile.id)} owner={owner} onAction={(endpoint, body) => action.mutate({ endpoint, body })} onRemove={profileToRemove => { setRemoving(profileToRemove); setRemoveFiles(false); setRemoveConfirmation(""); }} />)}</div>}
+    {list.length > 0 && <>
+      <section className="fleet-strip" aria-label="Server fleet summary">
+        <article>
+          <span>Servers</span>
+          <strong>{list.length}</strong>
+          <small>1 active host slot</small>
+        </article>
+        <article>
+          <span>Active server</span>
+          <strong>{activeScope ? activeScope.profile.name : "None running"}</strong>
+          <small>{activeScope ? (activeUptimeSeconds != null ? `Up ${formatUptime(activeUptimeSeconds)}` : activeScope.state.toLowerCase()) : "Host slot ready"}</small>
+        </article>
+        <article>
+          <span>Protected worlds</span>
+          <strong>{backupsSettled ? `${protectedCount} of ${list.length}` : "Checking…"}</strong>
+          <small>{backupsSettled ? (protectedCount === list.length ? "Every world has a verified copy" : "Worlds with a verified backup") : "Scanning backup history"}</small>
+        </article>
+        <article>
+          <span>Next scheduled</span>
+          <strong>{upcomingSchedule ? formatRelativeTime(upcomingSchedule.at, now) : "No schedule"}</strong>
+          <small>{upcomingSchedule ? upcomingSchedule.label : "Manual runs only"}</small>
+        </article>
+      </section>
+      <div className="server-grid">{list.map((profile, index) => {
+        const cardScope = scopes[index];
+        return <ServerCard
+          key={profile.id}
+          scope={cardScope}
+          allowlist={rosters[index]?.data?.allowlist?.readable ? rosters[index].data.allowlist.players.length : null}
+          schedule={Array.isArray(schedules.data) ? schedules.data.find(entry => entry.profile_id === profile.id) : undefined}
+          backups={backupsQueries[index]?.data}
+          uptimeSeconds={cardScope.isActive ? activeUptimeSeconds : null}
+          owner={owner}
+          onAction={(endpoint, body) => action.mutate({ endpoint, body })}
+          onRemove={profileToRemove => { setRemoving(profileToRemove); setRemoveFiles(false); setRemoveConfirmation(""); }}
+        />;
+      })}</div>
+    </>}
     {!owner && <section className="card"><p className="eyebrow">Trusted helper view</p><h2>Operations summary</h2><p>This account can review server health, players, backups, activity, schedules, alerts, performance, and World Care evidence. Server changes, raw files, console access, and recovery actions stay with the owner.</p></section>}
     {owner && list.length === 0 && <FirstServerChooser value={firstServerPath} onChange={setFirstServerPath} />}
-    {owner && (list.length > 0 || firstServerPath === "create") && <ProvisionPanel stopped={hostFree} onCreated={id => { void navigate(`/servers/${id}/overview`); }} />}
+    {owner && (list.length > 0 || firstServerPath === "create") && <Suspense fallback={<PageSkeleton label="Loading server builder…" />}><ProvisionPanel stopped={hostFree} onCreated={id => { void navigate(`/servers/${id}/overview`); }} /></Suspense>}
     {owner && (list.length > 0 || firstServerPath === "import") && <section className="card" id="import-server">
       <p className="eyebrow">{list.length ? "Add a server" : "First safe workflow"}</p>
       <h2>Import a server folder</h2>
@@ -208,8 +352,8 @@ export function ServersPage() {
         {scan && <div className="scan-plan"><h3>Import plan</h3><p>Detected: {scan.distribution} {scan.minecraft_version}</p><ul>{scan.plan.map(item => <li key={item}>{item}</li>)}</ul><Button onClick={() => void importProfile()}>Confirm profile record</Button></div>}
       </details>
     </section>}
-    {owner && (list.length > 0 || firstServerPath === "modpack") && <ModpacksPanel stopped={hostFree} onCreated={id => { void navigate(`/servers/${id}/overview`); }} />}
-    {owner && list.length > 0 && <SavedSetupsPanel profiles={list} />}
+    {owner && (list.length > 0 || firstServerPath === "modpack") && <Suspense fallback={<PageSkeleton label="Loading modpack catalog…" />}><ModpacksPanel stopped={hostFree} onCreated={id => { void navigate(`/servers/${id}/overview`); }} /></Suspense>}
+    {owner && list.length > 0 && <Suspense fallback={<PageSkeleton label="Loading saved setups…" />}><SavedSetupsPanel profiles={list} /></Suspense>}
     {owner && removing && <div className="troubleshooting-confirmation server-removal" role="dialog" aria-modal="true" aria-labelledby="remove-server-heading">
       <div>
         <p className="eyebrow">Remove server</p>

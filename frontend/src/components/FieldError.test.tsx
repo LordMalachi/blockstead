@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { ApiRequestError } from "../api/client";
-import { FieldNotice, useFieldErrors } from "./FieldError";
+import { FieldNotice } from "./FieldError";
+import { useFieldErrors } from "./useFieldErrors";
 
 function Harness() {
   const [directory, setDirectory] = useState("Bad Name!!");

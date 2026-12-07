@@ -85,6 +85,10 @@ test("shows owner health, join address, trends, warnings, and diagnostics", asyn
   expect(within(daily).getByText("No verified backup")).toBeVisible();
   expect(within(daily).getByText("Back up and stop")).toBeVisible();
   expect(within(daily).getByText("Protect this world first")).toBeVisible();
+  expect(within(daily).getByText("Up 1h 2m")).toBeVisible();
+  expect(within(daily).getByText("JVM 763 MB")).toBeVisible();
+  expect(within(within(daily).getByLabelText("Online players sample")).getByText("Alex")).toBeVisible();
+  expect(within(within(daily).getByLabelText("Online players sample")).getByText("Steve")).toBeVisible();
   expect(within(daily).getAllByRole("link")).toHaveLength(1);
   expect(within(daily).getByRole("link", { name: "Review warning" })).toHaveAttribute("href", "/servers/profile-1/backups");
   expect(screen.getByText("192.168.1.24")).toBeVisible();
@@ -93,6 +97,9 @@ test("shows owner health, join address, trends, warnings, and diagnostics", asyn
   expect(screen.getByText("Port").parentElement).toHaveTextContent("25570");
   expect(screen.getByRole("img", { name: "Host CPU recent history" })).toBeVisible();
   expect(screen.getByText("Tick performance")).toBeVisible();
+  expect(screen.getByText("Smooth")).toBeVisible();
+  expect(screen.getByRole("img", { name: "TPS gauge 20.00 of 20.00" })).toBeVisible();
+  expect(screen.getByLabelText("Minecraft server list preview")).toHaveTextContent("2/20");
   expect(screen.getByText("TPS · 1 minute").parentElement).toHaveTextContent("20.00");
   expect(screen.getByRole("link", { name: "Resolve" })).toHaveAttribute("href", "/servers/profile-1/backups");
   expect(screen.getByText("Process ID")).toBeInTheDocument();
@@ -104,6 +111,10 @@ test("shows owner health, join address, trends, warnings, and diagnostics", asyn
   await userEvent.click(screen.getByRole("button", { name: "Copy address" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("192.168.1.24:25570"));
   expect(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Copy invite" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("Join Home (Paper 1.21.8) at 192.168.1.24:25570"));
+  expect(screen.getByRole("button", { name: "Invite copied" })).toBeVisible();
 });
 
 test("offers nearby recovery help when public IP discovery fails", async () => {

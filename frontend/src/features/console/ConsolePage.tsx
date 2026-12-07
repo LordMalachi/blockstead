@@ -28,9 +28,13 @@ export function ConsolePage() {
   const { lines: allLogs, connected } = useLiveLogStream();
   const [command, setCommand] = useState("");
   const [notice, setNotice] = useState("");
+  const [quickFeedback, setQuickFeedback] = useState("");
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastMessage, setBroadcastMessage] = useState("");
   const [search, setSearch] = useState("");
   const [levelFilter, setLevelFilter] = useState<LevelFilter>("all");
   const [stickToBottom, setStickToBottom] = useState(true);
+  const [wrapLines, setWrapLines] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const logRef = useRef<HTMLDivElement | null>(null);
@@ -40,12 +44,28 @@ export function ConsolePage() {
   const send = useMutation({
     mutationFn: (line: string) =>
       api<unknown>("/server/command", { method: "POST", body: JSON.stringify({ command: line }) }),
-    onSuccess: () => {
+    onSuccess: (_data, line) => {
       setNotice("");
+      setQuickFeedback(`Sent: ${line}`);
+      window.setTimeout(() => setQuickFeedback(""), 2200);
       void client.invalidateQueries({ queryKey: ["state"] });
     },
     onError: error => setNotice(error.message),
   });
+
+  function sendQuickCommand(line: string) {
+    if (!scope.running || send.isPending) return;
+    send.mutate(line);
+  }
+
+  function submitBroadcast(event: FormEvent) {
+    event.preventDefault();
+    const message = broadcastMessage.trim();
+    if (!message || !scope.running || send.isPending) return;
+    send.mutate(`say ${message}`);
+    setBroadcastMessage("");
+    setBroadcastOpen(false);
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -85,6 +105,17 @@ export function ConsolePage() {
     () => allLogs.filter(entry => entry.profile_id === scope.profile.id),
     [allLogs, scope.profile.id],
   );
+
+  const { issueCount, chatCount } = useMemo(() => {
+    let issues = 0;
+    let chat = 0;
+    for (const entry of profileLines) {
+      const kind = classifyLogLine(entry.line);
+      if (kind === "error" || kind === "warn") issues += 1;
+      else if (kind === "chat") chat += 1;
+    }
+    return { issueCount: issues, chatCount: chat };
+  }, [profileLines]);
 
   const visibleLines = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -172,21 +203,33 @@ export function ConsolePage() {
           <button
             type="button"
             className={levelFilter === "issues" ? "active" : ""}
+            aria-label="Warnings & Errors"
             aria-pressed={levelFilter === "issues"}
             onClick={() => setLevelFilter("issues")}
           >
             Warnings &amp; Errors
+            {issueCount > 0 && <span className="console-chip-count" aria-hidden="true">{issueCount}</span>}
           </button>
           <button
             type="button"
             className={levelFilter === "chat" ? "active" : ""}
+            aria-label="Chat"
             aria-pressed={levelFilter === "chat"}
             onClick={() => setLevelFilter("chat")}
           >
             Chat
+            {chatCount > 0 && <span className="console-chip-count" aria-hidden="true">{chatCount}</span>}
           </button>
         </div>
         <div className="console-actions">
+          <Button
+            type="button"
+            className="button--quiet button--small"
+            aria-pressed={wrapLines}
+            onClick={() => setWrapLines(wrap => !wrap)}
+          >
+            {wrapLines ? "No wrap" : "Wrap lines"}
+          </Button>
           <Button
             type="button"
             className="button--quiet button--small"
@@ -209,7 +252,7 @@ export function ConsolePage() {
       <div className="console-viewport">
         <div
           ref={logRef}
-          className="log"
+          className={`log${wrapLines ? "" : " log--nowrap"}`}
           role="log"
           aria-live="polite"
           onScroll={handleLogScroll}
@@ -226,11 +269,25 @@ export function ConsolePage() {
             })
           ) : (
             <p className="empty">
-              {profileLines.length
-                ? "No log lines match the current filter."
-                : scope.occupant
-                  ? `The log belongs to ${scope.occupant.name}, which is the server running right now.`
-                  : "Start this server to see its logs here."}
+              {profileLines.length ? (
+                <>
+                  No log lines match the current filter.{" "}
+                  <button
+                    type="button"
+                    className="console-clear"
+                    onClick={() => {
+                      setSearch("");
+                      setLevelFilter("all");
+                    }}
+                  >
+                    Clear filter
+                  </button>
+                </>
+              ) : scope.occupant ? (
+                `The log belongs to ${scope.occupant.name}, which is the server running right now.`
+              ) : (
+                "Start this server to see its logs here."
+              )}
             </p>
           )}
         </div>
@@ -238,6 +295,60 @@ export function ConsolePage() {
           <button type="button" className="console-jump" onClick={jumpToLatest}>
             Jump to latest
           </button>
+        )}
+      </div>
+
+      <div className="console-quickbar" role="region" aria-label="Quick world actions">
+        <div className="console-quickbar__buttons">
+          <span className="console-quickbar__label">Quick world</span>
+          <Button
+            type="button"
+            className="button--secondary button--small"
+            disabled={!scope.running || send.isPending}
+            onClick={() => sendQuickCommand("time set day")}
+          >
+            Set day
+          </Button>
+          <Button
+            type="button"
+            className="button--secondary button--small"
+            disabled={!scope.running || send.isPending}
+            onClick={() => sendQuickCommand("weather clear")}
+          >
+            Clear weather
+          </Button>
+          <Button
+            type="button"
+            className="button--secondary button--small"
+            disabled={!scope.running || send.isPending}
+            onClick={() => sendQuickCommand("save-all")}
+          >
+            Save world
+          </Button>
+          <Button
+            type="button"
+            className="button--quiet button--small"
+            aria-expanded={broadcastOpen}
+            disabled={!scope.running || send.isPending}
+            onClick={() => setBroadcastOpen(open => !open)}
+          >
+            Broadcast
+          </Button>
+          {quickFeedback && <span className="console-quickbar__feedback">{quickFeedback}</span>}
+        </div>
+        {broadcastOpen && (
+          <form className="console-broadcast-form" onSubmit={submitBroadcast}>
+            <input
+              aria-label="Broadcast message"
+              placeholder="Announce to all online players…"
+              value={broadcastMessage}
+              onChange={event => setBroadcastMessage(event.target.value)}
+              disabled={!scope.running}
+            />
+            <Button type="submit" className="button--small" disabled={!scope.running || !broadcastMessage.trim() || send.isPending}>
+              Send say
+            </Button>
+          </form>
         )}
       </div>
 

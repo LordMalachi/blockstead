@@ -200,6 +200,47 @@ export function RuntimeSettingsCard({
             </label>
           </div>
 
+          {current.host_total_memory_mb > 0 && (() => {
+            const parsedMin = parseOptionalMemory(form.minMemory);
+            const parsedMax = parseOptionalMemory(form.maxMemory);
+            const hasExplicit = (parsedMin !== null && !Number.isNaN(parsedMin)) || (parsedMax !== null && !Number.isNaN(parsedMax));
+            const effectiveMax = parsedMax !== null && !Number.isNaN(parsedMax)
+              ? parsedMax
+              : parsedMin !== null && !Number.isNaN(parsedMin)
+                ? parsedMin
+                : 0;
+            const effectiveMin = parsedMin !== null && !Number.isNaN(parsedMin)
+              ? Math.min(parsedMin, effectiveMax || parsedMin)
+              : 0;
+            const total = current.host_total_memory_mb;
+            const minPct = Math.min(100, Math.max(0, (effectiveMin / total) * 100));
+            const maxPct = Math.min(100, Math.max(minPct, (effectiveMax / total) * 100));
+            const ceilingPct = Math.min(100, Math.max(0, (current.safe_max_memory_mb / total) * 100));
+            const headroomMb = Math.max(0, total - effectiveMax);
+            const ramTone = effectiveMax > current.safe_max_memory_mb
+              ? "danger"
+              : effectiveMax > current.safe_max_memory_mb * 0.85
+                ? "warn"
+                : "ok";
+            return (
+              <div className="ram-budget" aria-label="Host memory budget">
+                <div className="ram-budget__head">
+                  <span>Host memory budget</span>
+                  <small>
+                    {hasExplicit
+                      ? `Heap: ${effectiveMin.toLocaleString()}–${effectiveMax.toLocaleString()} MB · OS headroom: ${headroomMb.toLocaleString()} MB · Safe ceiling: ${current.safe_max_memory_mb.toLocaleString()} MB`
+                      : `Automatic heap sizing · Safe ceiling: ${current.safe_max_memory_mb.toLocaleString()} of ${total.toLocaleString()} MB`}
+                  </small>
+                </div>
+                <div className="ram-budget__track">
+                  {maxPct > 0 && <div className={`ram-budget__max ram-budget__max--${ramTone}`} style={{ width: `${maxPct}%` }} />}
+                  {minPct > 0 && <div className="ram-budget__min" style={{ width: `${minPct}%` }} />}
+                  <span className="ram-budget__ceiling" style={{ left: `${ceilingPct}%` }} title={`Safe ceiling: ${current.safe_max_memory_mb} MB`} />
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="runtime-recovery-row">
             <label className="setting-toggle">
               <input

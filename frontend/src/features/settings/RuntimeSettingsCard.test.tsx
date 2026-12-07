@@ -64,6 +64,7 @@ test("loads runtime settings, validates RAM guardrails, and saves updates", asyn
 
   expect(await screen.findByLabelText(/Minimum heap/i)).toHaveValue(1024);
   expect(screen.getByLabelText(/Maximum heap/i)).toHaveValue(4096);
+  expect(screen.getByLabelText("Host memory budget")).toHaveTextContent(/1,024.*4,096 MB/);
   expect(screen.getByRole("button", { name: "Save runtime settings" })).toBeDisabled();
 
   fireEvent.change(screen.getByLabelText(/Maximum heap/i), { target: { value: "15000" } });

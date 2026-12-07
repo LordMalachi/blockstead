@@ -8,7 +8,8 @@ import {
   type Profile,
 } from "../../api/client";
 import { Button } from "../../components/Button";
-import { FieldNotice, useFieldErrors } from "../../components/FieldError";
+import { FieldNotice } from "../../components/FieldError";
+import { useFieldErrors } from "../../components/useFieldErrors";
 import { formatBytes } from "../../lib/format";
 import { describeServerDirectoryName, normalizeServerDirectoryName } from "../../lib/server-directory";
 

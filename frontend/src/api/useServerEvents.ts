@@ -51,6 +51,7 @@ export function useServerEvents(): boolean {
     let retry: ReturnType<typeof setTimeout> | undefined;
     let delay = FIRST_RETRY_MS;
     let disposed = false;
+    let hasConnectedBefore = false;
 
     function connect() {
       const protocol = location.protocol === "https:" ? "wss" : "ws";
@@ -61,6 +62,10 @@ export function useServerEvents(): boolean {
         if (disposed) return;
         delay = FIRST_RETRY_MS;
         setEventsConnected(true);
+        if (hasConnectedBefore) {
+          void client.invalidateQueries({ queryKey: ["state"] });
+        }
+        hasConnectedBefore = true;
       };
 
       current.onmessage = event => {
