@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useMatch } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, clearCsrf, type AppRole, type LocalNotifications, type ProcessState, type Profile } from "../../api/client";
+import { useServerEvents } from "../../api/useServerEvents";
 import { BrandMark } from "../../components/BrandMark";
 import { Button } from "../../components/Button";
 import { NavIcon } from "../../components/NavIcon";
 import { StatusBadge } from "../../components/StatusBadge";
+import { useTheme, type ThemePreference } from "../../lib/theme";
 import { scopeFor } from "../servers/scope";
 import { UpdateNotice } from "./UpdateNotice";
 import { RoleContext } from "./role";
@@ -42,7 +44,9 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
   // workspace is never a one-way trip.
   const [recentId, setRecentId] = useState("");
   useEffect(() => { if (profileId) setRecentId(profileId); }, [profileId]);
-  const state = useQuery({ queryKey: ["state"], queryFn: () => api<ProcessState>("/server/state"), refetchInterval: 1000 });
+  const eventsConnected = useServerEvents();
+  const [themePref, setThemePref] = useTheme();
+  const state = useQuery({ queryKey: ["state"], queryFn: () => api<ProcessState>("/server/state"), refetchInterval: eventsConnected ? false : 1000 });
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: () => api<Profile[]>("/profiles") });
   const notifications = useQuery({ queryKey: ["notifications"], queryFn: () => api<LocalNotifications>("/notifications"), refetchInterval: 30_000 });
   const profile = profiles.data?.find(entry => entry.id === (profileId || recentId));
@@ -67,7 +71,20 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
     <header className="topbar">
       <NavLink className="brand" to="/servers" aria-label="Blockstead home"><BrandMark /><span className="brand-copy">Blockstead<small>Minecraft server care</small></span></NavLink>
       {scope && <div className="server-summary"><span className="summary-label">{scope.profile.name}</span><StatusBadge state={scope.state} /></div>}
-      <Button className={`button--quiet sign-out${scope ? "" : " sign-out--alone"}`} onClick={() => void logout()}>Sign out</Button>
+      <label className={`theme-control${scope ? "" : " theme-control--alone"}`}>
+        <span className="sr-only">Color theme</span>
+        <select
+          aria-label="Color theme"
+          className="theme-select"
+          value={themePref}
+          onChange={event => setThemePref(event.target.value as ThemePreference)}
+        >
+          <option value="system">Theme: System</option>
+          <option value="light">Theme: Light</option>
+          <option value="dark">Theme: Dark Forest</option>
+        </select>
+      </label>
+      <Button className="button--quiet sign-out" onClick={() => void logout()}>Sign out</Button>
     </header>
     <div className="layout">
       <aside className="sidebar">

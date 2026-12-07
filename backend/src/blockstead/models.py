@@ -68,6 +68,15 @@ class Profile(Base):
     backup_max_total_mb: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     backup_redundancy_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     backup_destinations: Mapped[str] = mapped_column(Text, default="[]")
+    backup_compression: Mapped[str] = mapped_column(String(16), default="fast")
+    backup_exclude_caches: Mapped[bool] = mapped_column(Boolean, default=False)
+    backup_deduplicate: Mapped[bool] = mapped_column(Boolean, default=False)
+    jvm_min_memory_mb: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    jvm_max_memory_mb: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    jvm_gc_preset: Mapped[str] = mapped_column(String(24), default="default")
+    java_executable: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    auto_restart_on_crash: Mapped[bool] = mapped_column(Boolean, default=False)
+    auto_restart_max_retries: Mapped[int] = mapped_column(Integer, default=3)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

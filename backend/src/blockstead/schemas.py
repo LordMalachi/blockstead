@@ -179,6 +179,9 @@ class BackupPolicyRequest(BaseModel):
     max_total_mb: int | None = Field(default=None, ge=100, le=10_000_000)
     redundancy_enabled: bool = False
     destinations: list[str] = Field(default_factory=list, max_length=8)
+    compression: Literal["fast", "balanced", "none"] = "fast"
+    exclude_caches: bool = False
+    deduplicate: bool = False
 
     @field_validator("destinations")
     @classmethod
@@ -191,6 +194,29 @@ class BackupPolicyRequest(BaseModel):
             if value not in cleaned:
                 cleaned.append(value)
         return cleaned
+
+
+class RuntimeSettingsRequest(BaseModel):
+    """Per-profile JVM heap sizing, GC tuning, Java runtime, and crash recovery."""
+
+    jvm_min_memory_mb: int | None = Field(default=None, ge=256, le=262_144)
+    jvm_max_memory_mb: int | None = Field(default=None, ge=256, le=262_144)
+    jvm_gc_preset: Literal["default", "aikar_g1gc"] = "default"
+    java_executable: str | None = Field(default=None, max_length=1024)
+    auto_restart_on_crash: bool = False
+    auto_restart_max_retries: int = Field(default=3, ge=1, le=5)
+
+    @field_validator("java_executable")
+    @classmethod
+    def clean_java_executable(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        if "\x00" in stripped:
+            raise ValueError("Java runtime path cannot contain null bytes.")
+        return stripped
 
 
 class DiagnosticCaptureRequest(BaseModel):

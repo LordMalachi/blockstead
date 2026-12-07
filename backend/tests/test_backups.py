@@ -7,7 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from blockstead.backups import BackupError, create_backup_archive
+from blockstead.backups import (
+    BackupError,
+    backup_directory,
+    create_backup_archive,
+    mirror_backup_archive,
+    prune_unreferenced_blobs,
+)
 
 
 def make_archive(server: Path, data: Path, backup_id: str = "12345678-abcd"):  # noqa: ANN201
@@ -120,3 +126,102 @@ def test_backup_ignores_unsafe_level_name(tmp_path: Path) -> None:
     result = make_archive(server, tmp_path / "data")
 
     assert result.included_paths == ("world",)
+
+
+def test_backup_compression_modes_and_exclude_caches(tmp_path: Path) -> None:
+    server = tmp_path / "server"
+    (server / "world" / "region").mkdir(parents=True)
+    (server / "world" / "level.dat").write_bytes(b"world-data")
+    (server / "world" / "region" / "r.0.0.mca").write_bytes(b"chunk-data")
+    (server / "world" / "session.lock").write_bytes(b"lock")
+    (server / "world" / "squaremap" / "tiles").mkdir(parents=True)
+    (server / "world" / "squaremap" / "tiles" / "tile.png").write_bytes(b"png")
+    (server / "world" / "bluemap").mkdir(parents=True)
+    (server / "world" / "bluemap" / "chunk.bin").write_bytes(b"bm")
+    (server / "world" / "dynmap" / "web" / "tiles").mkdir(parents=True)
+    (server / "world" / "dynmap" / "web" / "tiles" / "t.jpg").write_bytes(b"jpg")
+
+    data = tmp_path / "data"
+    uncompressed = create_backup_archive(
+        "profile-1",
+        server,
+        data,
+        "aaaa1111-abcd",
+        datetime(2026, 7, 17, 14, 30, tzinfo=timezone.utc),  # noqa: UP017
+        profile_name="Fixture",
+        distribution="vanilla",
+        minecraft_version="1.21.9",
+        application_version="0.1.0",
+        trigger="manual",
+        compression="none",
+        exclude_caches=True,
+    )
+    assert uncompressed.file_name.endswith(".tar")
+    archive_path = backup_directory(data, "profile-1") / uncompressed.file_name
+    with tarfile.open(archive_path, "r:") as tar:
+        names = tar.getnames()
+    assert "world/level.dat" in names
+    assert "world/region/r.0.0.mca" in names
+    assert not any(
+        name.endswith("session.lock")
+        or "squaremap" in name
+        or "bluemap" in name
+        or "dynmap/web/tiles" in name
+        for name in names
+    )
+
+
+def test_dedup_snapshot_reuses_blobs_mirrors_and_prunes(tmp_path: Path) -> None:
+    server = tmp_path / "server"
+    (server / "world" / "region").mkdir(parents=True)
+    (server / "world" / "level.dat").write_bytes(b"v1-level")
+    (server / "world" / "region" / "r.0.0.mca").write_bytes(b"shared-region-bytes")
+
+    data = tmp_path / "data"
+    first = create_backup_archive(
+        "profile-1",
+        server,
+        data,
+        "11111111-aaaa",
+        datetime(2026, 7, 17, 14, 30, tzinfo=timezone.utc),  # noqa: UP017
+        profile_name="Fixture",
+        distribution="vanilla",
+        minecraft_version="1.21.9",
+        application_version="0.1.0",
+        trigger="manual",
+        deduplicate=True,
+    )
+    assert first.file_name == first.manifest_name
+    assert first.file_name.endswith(".manifest.json")
+
+    (server / "world" / "level.dat").write_bytes(b"v2-level")
+    second = create_backup_archive(
+        "profile-1",
+        server,
+        data,
+        "22222222-bbbb",
+        datetime(2026, 7, 17, 14, 35, tzinfo=timezone.utc),  # noqa: UP017
+        profile_name="Fixture",
+        distribution="vanilla",
+        minecraft_version="1.21.9",
+        application_version="0.1.0",
+        trigger="manual",
+        deduplicate=True,
+    )
+
+    bdir = backup_directory(data, "profile-1")
+    blobs_before = [p for p in (bdir / ".blobs").rglob("*") if p.is_file()]
+    # Shared region + v1 level + v2 level = 3 unique blobs.
+    assert len(blobs_before) == 3
+
+    mirror_root = tmp_path / "mirror"
+    copied, failed = mirror_backup_archive(data, "profile-1", second, [mirror_root])
+    assert copied == [str(mirror_root)]
+    assert failed == []
+    assert (mirror_root / "blockstead-backups" / "profile-1" / second.manifest_name).is_file()
+
+    (bdir / first.manifest_name).unlink()
+    removed = prune_unreferenced_blobs(bdir)
+    assert removed == 1
+    blobs_after = [p for p in (bdir / ".blobs").rglob("*") if p.is_file()]
+    assert len(blobs_after) == 2

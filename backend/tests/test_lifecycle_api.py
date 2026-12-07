@@ -98,3 +98,63 @@ def test_log_socket_replays_then_streams_without_gaps_or_repeats(
     finally:
         client.post("/api/v1/server/stop", headers=auth)
         wait_for_state(client, "STOPPED")
+
+
+def test_log_socket_batched_mode_sends_single_replay_frame(
+    client: TestClient, auth: dict[str, str]
+) -> None:
+    fixture = Path(__file__).parents[2] / "fixtures" / "servers" / "vanilla-fixture"
+    profile_id = client.post(
+        "/api/v1/profiles", headers=auth, json={"name": "Batch Fixture", "path": str(fixture)}
+    ).json()["id"]
+    assert (
+        client.post(
+            "/api/v1/server/start", headers=auth, json={"profile_id": profile_id}
+        ).status_code
+        == 202
+    )
+    wait_for_state(client, "RUNNING")
+    try:
+        backlog = client.get("/api/v1/server/logs", headers=auth).json()
+        with client.websocket_connect(
+            "/api/v1/server/logs/ws?batch=1", headers={"Origin": auth["Origin"]}
+        ) as socket:
+            replay_frame = socket.receive_json()
+            assert replay_frame["type"] == "replay"
+            assert [event["sequence"] for event in replay_frame["events"]] == [
+                event["sequence"] for event in backlog
+            ]
+            client.post("/api/v1/server/command", headers=auth, json={"command": "say batched"})
+            while True:
+                event = socket.receive_json()
+                if event["line"].endswith("[Server] batched"):
+                    break
+    finally:
+        client.post("/api/v1/server/stop", headers=auth)
+        wait_for_state(client, "STOPPED")
+
+
+def test_events_socket_pushes_server_state_transitions(
+    client: TestClient, auth: dict[str, str]
+) -> None:
+    fixture = Path(__file__).parents[2] / "fixtures" / "servers" / "vanilla-fixture"
+    profile_id = client.post(
+        "/api/v1/profiles", headers=auth, json={"name": "Events Fixture", "path": str(fixture)}
+    ).json()["id"]
+    with client.websocket_connect(
+        "/api/v1/events/ws", headers={"Origin": auth["Origin"]}
+    ) as socket:
+        assert (
+            client.post(
+                "/api/v1/server/start", headers=auth, json={"profile_id": profile_id}
+            ).status_code
+            == 202
+        )
+        seen_states: list[str] = []
+        while "RUNNING" not in seen_states:
+            message = socket.receive_json()
+            if message["type"] == "server_state":
+                seen_states.append(str(message["payload"]["state"]))
+        assert seen_states
+    client.post("/api/v1/server/stop", headers=auth)
+    wait_for_state(client, "STOPPED")

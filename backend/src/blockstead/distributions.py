@@ -13,6 +13,65 @@ class LaunchPlanError(ValueError):
     """The folder does not contain a launchable layout for its distribution."""
 
 
+VALID_GC_PRESETS = frozenset({"default", "aikar_g1gc"})
+
+_AIKAR_COMMON_PREFIX = (
+    "-XX:+UseG1GC",
+    "-XX:+ParallelRefProcEnabled",
+    "-XX:MaxGCPauseMillis=200",
+    "-XX:+UnlockExperimentalVMOptions",
+    "-XX:+DisableExplicitGC",
+    "-XX:+AlwaysPreTouch",
+)
+_AIKAR_STANDARD_TIER = (
+    "-XX:G1NewSizePercent=30",
+    "-XX:G1MaxNewSizePercent=40",
+    "-XX:G1HeapRegionSize=8M",
+    "-XX:G1ReservePercent=20",
+    "-XX:G1MixedGCLiveThresholdPercent=90",
+    "-XX:InitiatingHeapOccupancyPercent=15",
+)
+_AIKAR_LARGE_TIER = (
+    "-XX:G1NewSizePercent=40",
+    "-XX:G1MaxNewSizePercent=50",
+    "-XX:G1HeapRegionSize=16M",
+    "-XX:G1ReservePercent=15",
+    "-XX:G1MixedGCLiveThresholdPercent=90",
+    "-XX:InitiatingHeapOccupancyPercent=20",
+)
+_AIKAR_COMMON_SUFFIX = (
+    "-XX:G1HeapWastePercent=5",
+    "-XX:G1MixedGCCountTarget=4",
+    "-XX:G1RSetUpdatingPauseTimePercent=5",
+    "-XX:SurvivorRatio=32",
+    "-XX:+PerfDisableSharedMem",
+    "-XX:MaxTenuringThreshold=1",
+)
+
+
+def build_jvm_flags(
+    min_memory_mb: int | None,
+    max_memory_mb: int | None,
+    gc_preset: str = "default",
+) -> list[str]:
+    """Construct validated JVM heap and garbage-collector flags."""
+    if gc_preset not in VALID_GC_PRESETS:
+        raise ValueError(f"Unsupported JVM GC preset: {gc_preset}")
+    if min_memory_mb is not None and max_memory_mb is not None and min_memory_mb > max_memory_mb:
+        raise ValueError("Minimum heap memory cannot exceed maximum heap memory.")
+    flags: list[str] = []
+    if min_memory_mb is not None:
+        flags.append(f"-Xms{min_memory_mb}M")
+    if max_memory_mb is not None:
+        flags.append(f"-Xmx{max_memory_mb}M")
+    if gc_preset == "aikar_g1gc":
+        large_heap = max_memory_mb is not None and max_memory_mb >= 12288
+        flags.extend(_AIKAR_COMMON_PREFIX)
+        flags.extend(_AIKAR_LARGE_TIER if large_heap else _AIKAR_STANDARD_TIER)
+        flags.extend(_AIKAR_COMMON_SUFFIX)
+    return flags
+
+
 @dataclass(frozen=True)
 class DistributionInfo:
     key: str
@@ -123,32 +182,39 @@ def _loader_args_file(folder: Path, distribution: str) -> Path:
 
 
 def launch_arguments(
-    distribution: str, folder: Path, java_executable: str = "java"
+    distribution: str,
+    folder: Path,
+    java_executable: str = "java",
+    *,
+    min_memory_mb: int | None = None,
+    max_memory_mb: int | None = None,
+    gc_preset: str = "default",
 ) -> tuple[str, ...]:
     """Build the exec argument array for a recognized distribution.
 
     Raises LaunchPlanError when the folder cannot be launched as-is.
     """
+    jvm_flags = build_jvm_flags(min_memory_mb, max_memory_mb, gc_preset)
     if distribution == "vanilla":
         jar = folder / "server.jar"
         if not jar.is_file():
             raise LaunchPlanError("This vanilla profile does not contain server.jar.")
-        return (java_executable, "-jar", str(jar), "nogui")
+        return (java_executable, *jvm_flags, "-jar", str(jar), "nogui")
     if distribution == "paper":
         jar = folder / "server.jar"
         if not jar.is_file():
             jar = _single_top_level_jar(folder)
-        return (java_executable, "-jar", str(jar), "nogui")
+        return (java_executable, *jvm_flags, "-jar", str(jar), "nogui")
     if distribution == "fabric":
         jar = folder / "fabric-server-launch.jar"
         if not jar.is_file():
             raise LaunchPlanError("This Fabric profile does not contain fabric-server-launch.jar.")
-        return (java_executable, "-jar", str(jar), "nogui")
+        return (java_executable, *jvm_flags, "-jar", str(jar), "nogui")
     if distribution == "quilt":
         jar = folder / "quilt-server-launch.jar"
         if not jar.is_file():
             raise LaunchPlanError("This Quilt profile does not contain quilt-server-launch.jar.")
-        return (java_executable, "-jar", str(jar), "nogui")
+        return (java_executable, *jvm_flags, "-jar", str(jar), "nogui")
     if distribution in {"forge", "neoforge"}:
         try:
             args_file = _loader_args_file(folder, distribution)
@@ -162,9 +228,9 @@ def launch_arguments(
                 if "installer" not in entry.name and entry.is_file()
             )
             if len(legacy) == 1:
-                return (java_executable, "-jar", str(legacy[0]), "nogui")
+                return (java_executable, *jvm_flags, "-jar", str(legacy[0]), "nogui")
             raise
-        arguments = [java_executable]
+        arguments = [java_executable, *jvm_flags]
         if (folder / "user_jvm_args.txt").is_file():
             arguments.append("@user_jvm_args.txt")
         arguments.extend((f"@{args_file.relative_to(folder).as_posix()}", "nogui"))

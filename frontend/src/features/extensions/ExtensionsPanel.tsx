@@ -6,9 +6,7 @@ import {
   type CatalogSearch,
   type CatalogVersion,
   type ExtensionEntry,
-  type ExtensionRecommendation,
   type ExtensionRecommendations,
-  type ExtensionUpdate,
   type ExtensionUpdateRecovery,
   type ExtensionUpdateResult,
   type ExtensionUpdateReviewResponse,
@@ -25,9 +23,15 @@ import { FieldNotice, useFieldErrors } from "../../components/FieldError";
 import { NavIcon } from "../../components/NavIcon";
 import { Tooltip } from "../../components/Tooltip";
 import { formatBytes } from "../../lib/format";
+import { ExtensionGuide } from "./ExtensionGuide";
+import { ExtensionRow } from "./ExtensionRow";
 import { ModConfigEditor } from "./ModConfigEditor";
 import { LoadoutSafetyPanel } from "./LoadoutSafetyPanel";
+import { RecommendationCard } from "./RecommendationCard";
 import { SharedMapCard, SHARED_MAP_PROJECT_ID } from "./SharedMapCard";
+import { VersionChooser, type CatalogSource } from "./VersionChooser";
+
+export type { CatalogSource };
 
 const SORT_OPTIONS = [
   ["relevance", "Relevance"],
@@ -41,8 +45,6 @@ const MAX_MANUAL_FILES = 20;
 const INVENTORY_STALE_TIME = 5_000;
 const CATALOG_STALE_TIME = 60_000;
 const SHARED_MAP_STALE_TIME = 5 * 60_000;
-
-export type CatalogSource = "modrinth" | "hangar" | "curseforge";
 
 const SOURCE_LABELS: Record<CatalogSource, string> = {
   modrinth: "Modrinth",
@@ -60,199 +62,6 @@ interface ActionRequest {
 interface ExtensionInstallResult {
   batch_id?: string | null;
   warnings?: string[];
-}
-
-function VersionChooser({
-  profileId,
-  projectId,
-  source,
-  locked,
-  install,
-}: {
-  profileId: string;
-  projectId: string;
-  source: CatalogSource;
-  locked: boolean;
-  install: (versionId: string) => void;
-}) {
-  const versions = useQuery({
-    queryKey: ["extension-versions", profileId, source, projectId],
-    queryFn: () => api<{ versions: CatalogVersion[] }>(
-      `/profiles/${profileId}/catalog/versions?source=${source}&project_id=${encodeURIComponent(projectId)}`,
-    ),
-    staleTime: CATALOG_STALE_TIME,
-    refetchOnWindowFocus: false,
-  });
-
-  return <div className="version-drawer">
-    <div className="version-drawer__heading">
-      <strong>Choose a release</strong>
-      <small>Only releases listed for this Minecraft version and loader are shown.</small>
-    </div>
-    <ul className="version-list">
-      {versions.data?.versions.map(version => <li key={version.version_id}>
-        <div>
-          <strong>{version.version_number ?? version.version_id}</strong>
-          <small>{[
-            version.version_type,
-            version.date_published?.slice(0, 10),
-            version.game_versions.length ? `MC ${version.game_versions.join(", ")}` : null,
-            version.required_plugins?.length ? `needs ${version.required_plugins.join(", ")}` : null,
-          ].filter(Boolean).join(" · ")}</small>
-        </div>
-        {version.external_url
-          ? <a className="button button--quiet button--small" href={version.external_url} target="_blank" rel="noreferrer">Get in browser</a>
-          : <Button className="button--secondary button--small" aria-label={`Install version ${version.version_number ?? version.version_id}`} disabled={locked} onClick={() => install(version.version_id)}>Install this version</Button>}
-      </li>)}
-      {versions.isFetching && <li className="empty-note">Loading versions…</li>}
-      {versions.data && !versions.data.versions.length && <li className="empty-note">No releases are listed for this Minecraft version and loader.</li>}
-      {versions.error && <li className="empty-note">{versions.error.message}</li>}
-    </ul>
-  </div>;
-}
-
-function RecommendationCard({
-  profileId,
-  recommendation,
-  stopped,
-  busy,
-  expanded,
-  conflictingTitle,
-  toggleVersions,
-  install,
-}: {
-  profileId: string;
-  recommendation: ExtensionRecommendation;
-  stopped: boolean;
-  busy: boolean;
-  expanded: boolean;
-  conflictingTitle?: string;
-  toggleVersions: () => void;
-  install: (projectId: string, versionId: string, source: CatalogSource) => void;
-}) {
-  const latest = recommendation.latest_version;
-  const canInstall = recommendation.state === "available" && latest && !latest.external_url;
-  const actionLabel = recommendation.state === "active"
-    ? "Enabled"
-    : recommendation.state === "disabled"
-      ? "Disabled in loadout"
-      : recommendation.state === "needs-dependency"
-        ? `Needs ${recommendation.missing_dependencies.join(", ")}`
-        : recommendation.state === "bundled"
-          ? "Included with server"
-          : recommendation.state === "available"
-            ? "Install"
-            : recommendation.state === "unknown"
-              ? "Check releases"
-              : "Unavailable";
-
-  return <article className="recommendation-card">
-    <div className="catalog-project__marker" aria-hidden="true">{recommendation.title.slice(0, 1).toUpperCase()}</div>
-    <div className="catalog-project__copy">
-      <div className="catalog-project__title"><strong>{recommendation.title}</strong><span>Recommended</span></div>
-      <p>{recommendation.purpose}</p>
-      <small>{recommendation.detail}{conflictingTitle ? ` Alternative to ${conflictingTitle}.` : ""}</small>
-      {recommendation.dependencies.length > 0 && <small>Needs: {recommendation.dependencies.join(", ")}</small>}
-      {expanded && <VersionChooser
-        profileId={profileId}
-        projectId={recommendation.project_id}
-        source={recommendation.source}
-        locked={!stopped || busy}
-        install={versionId => install(recommendation.project_id, versionId, recommendation.source)}
-      />}
-    </div>
-    <div className="row-actions catalog-project__actions">
-      {canInstall && latest ? <Button
-        className="button--secondary button--small"
-        aria-label={`Install recommended ${recommendation.title}`}
-        disabled={!stopped || busy}
-        onClick={() => install(recommendation.project_id, latest.version_id, recommendation.source)}
-      >{actionLabel}</Button> : <span className="catalog-project__unavailable">{actionLabel}</span>}
-      {recommendation.state !== "active" && recommendation.state !== "disabled" && recommendation.state !== "bundled" && <Button
-        className="button--quiet button--small"
-        aria-label={`${expanded ? "Hide" : "Show"} releases for ${recommendation.title}`}
-        aria-expanded={expanded}
-        onClick={toggleVersions}
-      >{expanded ? "Hide releases" : "Releases"}</Button>}
-      <a className="button button--quiet button--small" href={recommendation.project_url} target="_blank" rel="noreferrer">Project page</a>
-    </div>
-  </article>;
-}
-
-function ExtensionRow({
-  entry,
-  disabled,
-  locked,
-  act,
-  update,
-}: {
-  entry: ExtensionEntry;
-  disabled: boolean;
-  locked: boolean;
-  act: (kind: "toggle" | "remove" | "update", entry: ExtensionEntry, disabled: boolean) => void;
-  update?: ExtensionUpdate;
-}) {
-  const [confirmingRemove, setConfirmingRemove] = useState(false);
-  const confirmRemove = useRef<HTMLButtonElement>(null);
-  const removeTrigger = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef(false);
-  const name = entry.display_name ?? entry.file_name;
-
-  useEffect(() => {
-    if (confirmingRemove) {
-      returnFocus.current = true;
-      confirmRemove.current?.focus();
-    } else if (returnFocus.current) {
-      returnFocus.current = false;
-      removeTrigger.current?.focus();
-    }
-  }, [confirmingRemove]);
-
-  return <li className={`extension-row${disabled ? " extension-row--disabled" : ""}`}>
-    <div className="extension-row__marker" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</div>
-    <div className="extension-row__details">
-      <div className="extension-row__title">
-        <strong>{name}</strong>
-        {update && <span className="extension-tag extension-tag--update">Update ready</span>}
-        {disabled && <span className="extension-tag">Off</span>}
-      </div>
-      <span>{entry.version ? `v${entry.version} · ` : ""}{formatBytes(entry.size_bytes)} · {entry.kind.replace("-", " ")}</span>
-      <small>{entry.file_name}</small>
-      {(entry.minecraft_constraint || entry.loaders.length > 0) && <small className="extension-row__compatibility">
-        {[entry.minecraft_constraint ? `Minecraft ${entry.minecraft_constraint}` : null, ...entry.loaders].filter(Boolean).join(" · ")}
-      </small>}
-    </div>
-    {confirmingRemove ? <div className="extension-row__confirm" role="group" aria-label={`Remove ${name}`}>
-      <span>Remove {name} from this server?</span>
-      <div className="row-actions">
-        <Button ref={confirmRemove} className="button--danger button--small" aria-label={`Permanently remove ${name}`} disabled={locked} onClick={() => act("remove", entry, disabled)}>Remove file</Button>
-        <Button className="button--quiet button--small" aria-label={`Cancel removing ${name}`} onClick={() => setConfirmingRemove(false)}>Cancel</Button>
-      </div>
-    </div> : <div className="row-actions extension-row__actions">
-      {update && <Button className="button--small" aria-label={`Review update for ${name} to ${update.new_version_number ?? "latest"}`} disabled={locked} onClick={() => act("update", entry, disabled)}>Review {update.new_version_number ?? "latest"}</Button>}
-      <Button className="button--secondary button--small" aria-label={`${disabled ? "Enable" : "Disable"} ${name}`} disabled={locked} onClick={() => act("toggle", entry, disabled)}>{disabled ? "Enable" : "Disable"}</Button>
-      <Button ref={removeTrigger} className="button--quiet button--small" aria-label={`Remove ${name}`} disabled={locked} onClick={() => setConfirmingRemove(true)}>Remove</Button>
-    </div>}
-  </li>;
-}
-
-function ExtensionGuide({ close }: { close: () => void }) {
-  return <aside className="workspace-guide" id="extension-guide" aria-labelledby="extension-guide-title">
-    <div className="workspace-guide__heading">
-      <div>
-        <p className="eyebrow">Quick field guide</p>
-        <h3 id="extension-guide-title">Change mods and plugins safely</h3>
-      </div>
-      <Button className="button--quiet button--small" onClick={close}>Close guide</Button>
-    </div>
-    <ol className="workspace-guide__steps">
-      <li><span>1</span><div><strong>Browse while you play</strong><small>Search and compare projects at any time. Results are filtered using this server’s Minecraft version and loader.</small></div></li>
-      <li><span>2</span><div><strong>Stop before changing files</strong><small>Installs, updates, uploads, removals, enable/disable actions, and configuration saves wait until Minecraft is safely stopped.</small></div></li>
-      <li><span>3</span><div><strong>Review the release</strong><small>Install uses a checksum-verified release that declares support for this setup. Open Versions when you need a specific build.</small></div></li>
-      <li><span>4</span><div><strong>Restart and check the console</strong><small>Most changes take effect on the next start. Review the first startup log for dependency or configuration messages.</small></div></li>
-    </ol>
-    <p className="workspace-guide__note"><strong>Good to know:</strong> Disable keeps a jar nearby for an easy return. Remove deletes that jar from the server, so Blockstead asks again first.</p>
-  </aside>;
 }
 
 export function ExtensionsPanel({ profileId, stopped }: { profileId: string; stopped: boolean }) {

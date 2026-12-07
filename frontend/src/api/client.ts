@@ -127,6 +127,35 @@ export interface DiscordConnection {
   updated_at: string | null;
 }
 export interface Profile { id: string; name: string; server_directory: string; distribution: string; minecraft_version: string | null; loader_version: string | null; paper_build?: number | null; is_fixture: boolean }
+export interface JavaRuntimeOption {
+  path: string;
+  version: string;
+  major: number;
+}
+export interface ProfileRuntimeSettings {
+  profile_id: string;
+  jvm_min_memory_mb: number | null;
+  jvm_max_memory_mb: number | null;
+  jvm_gc_preset: "default" | "aikar_g1gc";
+  java_executable: string | null;
+  auto_restart_on_crash: boolean;
+  auto_restart_max_retries: number;
+  required_java_major: number | null;
+  recommended_java_executable: string | null;
+  available_java_runtimes: JavaRuntimeOption[];
+  host_total_memory_mb: number;
+  safe_max_memory_mb: number;
+  restart_required: boolean;
+  restart_detail: string;
+}
+export interface ProfileRuntimeUpdate {
+  jvm_min_memory_mb: number | null;
+  jvm_max_memory_mb: number | null;
+  jvm_gc_preset: "default" | "aikar_g1gc";
+  java_executable: string | null;
+  auto_restart_on_crash: boolean;
+  auto_restart_max_retries: number;
+}
 export interface ProfileRemovalReview {
   id: string;
   name: string;
@@ -514,7 +543,17 @@ export interface BackupRecord { id: string; profile_id: string; status: "in_prog
 export interface RestorePreview { backup_id: string; verified: boolean; sha256: string; size_bytes: number; included_paths: string[]; worlds_replaced: string[]; required_bytes: number; available_bytes: number; backup_created_at: string | null; minecraft_version: string | null; can_restore: boolean; blockers: string[] }
 export interface RestoreResult { restored_paths: string[]; preserved_paths: string[]; result: string }
 export interface RecoveryDrillResult { backup_id: string; verified: boolean; staged_paths: string[]; staged_bytes: number; duration_ms: number; result: string }
-export interface BackupPolicy { keep_count: number | null; keep_days: number | null; max_total_mb: number | null; redundancy_enabled: boolean; destinations: string[]; storage_path: string | null }
+export interface BackupPolicy {
+  keep_count: number | null;
+  keep_days: number | null;
+  max_total_mb: number | null;
+  redundancy_enabled: boolean;
+  destinations: string[];
+  compression: "fast" | "balanced" | "none";
+  exclude_caches: boolean;
+  deduplicate: boolean;
+  storage_path: string | null;
+}
 export interface JavaRuntime { path: string; version: string; major: number }
 export interface PrerequisitesView { distribution: string; label: string; minecraft_version: string | null; is_fixture: boolean; eula_accepted: boolean; required_java_major: number | null; java_runtimes: JavaRuntime[]; selected_java: JavaRuntime | null; java_satisfied: boolean; launch_files_ready: boolean; launch_problem: string | null; extension_directory: string | null; extension_directory_present: boolean }
 export interface ExtensionEntry { file_name: string; size_bytes: number; sha256: string | null; sha512?: string | null; kind: "paper-plugin" | "fabric-mod" | "quilt-mod" | "neoforge-mod" | "forge-mod" | "unknown"; loaders: string[]; identifier: string | null; display_name: string | null; version: string | null; minecraft_constraint: string | null; environment: string | null; dependencies: string[]; readable: boolean }
@@ -685,7 +724,8 @@ export const getCsrf = () => csrfToken;
 // returns the owner to the sign-in screen the moment any request comes back 401.
 let onAuthExpired: (() => void) | null = null;
 export const setOnAuthExpired = (handler: (() => void) | null) => { onAuthExpired = handler; };
-const reportAuthExpired = (status: number) => { if (status === 401) { clearCsrf(); onAuthExpired?.(); } };
+export const notifyAuthExpired = () => { clearCsrf(); onAuthExpired?.(); };
+const reportAuthExpired = (status: number) => { if (status === 401) notifyAuthExpired(); };
 
 export async function apiBlob(path: string): Promise<Blob> {
   const response = await fetch(`/api/v1${path}`);
@@ -735,4 +775,18 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
+}
+
+export function getProfileRuntime(profileId: string): Promise<ProfileRuntimeSettings> {
+  return api<ProfileRuntimeSettings>(`/profiles/${profileId}/runtime`);
+}
+
+export function updateProfileRuntime(
+  profileId: string,
+  payload: ProfileRuntimeUpdate,
+): Promise<ProfileRuntimeSettings> {
+  return api<ProfileRuntimeSettings>(`/profiles/${profileId}/runtime`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
 }

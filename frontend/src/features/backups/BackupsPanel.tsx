@@ -14,6 +14,7 @@ import { Button } from "../../components/Button";
 import { NavIcon } from "../../components/NavIcon";
 import { Tooltip } from "../../components/Tooltip";
 import { formatBytes } from "../../lib/format";
+import { useEventsConnected } from "../../api/useServerEvents";
 
 function formatWhen(value: string): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -63,6 +64,9 @@ interface PolicyDraft {
   max_total_mb: string;
   redundancy_enabled: boolean;
   destinations: string[];
+  compression: "fast" | "balanced" | "none";
+  exclude_caches: boolean;
+  deduplicate: boolean;
 }
 
 type BackupPolicyUpdate = Omit<BackupPolicy, "storage_path">;
@@ -81,9 +85,12 @@ function directoryPicker(): (() => Promise<BackupDirectoryHandle>) | undefined {
 
 async function saveBackup(profileId: string, backup: BackupRecord, directory?: BackupDirectoryHandle) {
   if (!backup.file_name) throw new Error("The completed backup has no archive file.");
+  const downloadName = backup.file_name.endsWith(".manifest.json")
+    ? `${backup.file_name.slice(0, -".manifest.json".length)}.tar.gz`
+    : backup.file_name;
   const blob = await apiBlob(`/profiles/${profileId}/backups/${backup.id}/download`);
   if (directory) {
-    const file = await directory.getFileHandle(backup.file_name, { create: true });
+    const file = await directory.getFileHandle(downloadName, { create: true });
     const output = await file.createWritable();
     await output.write(blob);
     await output.close();
@@ -92,7 +99,7 @@ async function saveBackup(profileId: string, backup: BackupRecord, directory?: B
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = backup.file_name;
+  link.download = downloadName;
   link.click();
   URL.revokeObjectURL(url);
 }
@@ -104,6 +111,9 @@ function draftFrom(policy: BackupPolicy): PolicyDraft {
     max_total_mb: policy.max_total_mb?.toString() ?? "",
     redundancy_enabled: policy.redundancy_enabled,
     destinations: policy.destinations,
+    compression: policy.compression ?? "fast",
+    exclude_caches: policy.exclude_caches ?? false,
+    deduplicate: policy.deduplicate ?? false,
   };
 }
 
@@ -152,10 +162,11 @@ export function BackupsPanel({
   const [guideOpen, setGuideOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<"all" | "available" | "attention">("all");
 
+  const eventsConnected = useEventsConnected();
   const backups = useQuery({
     queryKey: ["backups", profileId],
     queryFn: () => api<BackupRecord[]>(`/profiles/${profileId}/backups`),
-    refetchInterval: query => query.state.data?.some(entry => entry.status === "in_progress") ? 1000 : false,
+    refetchInterval: query => (!eventsConnected && query.state.data?.some(entry => entry.status === "in_progress") ? 1000 : false),
   });
   const policy = useQuery({
     queryKey: ["backup-policy", profileId],
@@ -164,7 +175,14 @@ export function BackupsPanel({
   const create = useMutation({
     mutationFn: () => api<BackupRecord>(`/profiles/${profileId}/backups`, { method: "POST" }),
     onMutate: () => { setExportNotice(""); setExportError(""); },
-    onSuccess: () => {
+    onSuccess: created => {
+      cache.setQueryData<BackupRecord[]>(["backups", profileId], existing => {
+        if (!existing) return [created];
+        const exists = existing.some(item => item.id === created.id);
+        return exists
+          ? existing.map(item => (item.id === created.id ? created : item))
+          : [created, ...existing];
+      });
       setExportNotice("Backup completed and verified in Blockstead. Use Save a copy when you want a portable archive elsewhere.");
       void cache.invalidateQueries({ queryKey: ["backups", profileId] });
       void cache.invalidateQueries({ queryKey: ["backup-policy", profileId] });
@@ -238,6 +256,9 @@ export function BackupsPanel({
     max_total_mb: parseRule(draft.max_total_mb),
     redundancy_enabled: draft.redundancy_enabled,
     destinations: draft.destinations,
+    compression: draft.compression,
+    exclude_caches: draft.exclude_caches,
+    deduplicate: draft.deduplicate,
   } : null;
 
   return <section className="card backups backups-workspace" id="backups">
@@ -434,6 +455,44 @@ export function BackupsPanel({
           <label><span>Maximum copies</span><div><input aria-label="Keep at most backups" type="number" min={1} max={500} value={draft.keep_count} onChange={event => editRule("keep_count")(event.target.value)} /><strong>backups</strong></div><small>Oldest copies leave first.</small></label>
           <label><span>Maximum age</span><div><input aria-label="Keep backups for days" type="number" min={1} max={3650} value={draft.keep_days} onChange={event => editRule("keep_days")(event.target.value)} /><strong>days</strong></div><small>Based on creation time.</small></label>
           <label><span>Storage budget</span><div><input aria-label="Use at most megabytes" type="number" min={100} max={10000000} value={draft.max_total_mb} onChange={event => editRule("max_total_mb")(event.target.value)} /><strong>MB</strong></div><small>Counts retained archives here.</small></label>
+        </div>
+
+        <div className="backup-optimization">
+          <label>
+            <span>Archive compression</span>
+            <select
+              aria-label="Archive compression"
+              value={draft.compression}
+              disabled={draft.deduplicate}
+              onChange={event =>
+                setPolicyDraft({
+                  ...draft,
+                  compression: event.target.value as "fast" | "balanced" | "none",
+                })
+              }
+            >
+              <option value="fast">Fast gzip (recommended)</option>
+              <option value="balanced">Balanced gzip (smaller archives)</option>
+              <option value="none">Uncompressed tar (fastest, largest)</option>
+            </select>
+            <small>{draft.deduplicate ? "Deduplicated snapshots store shared content blobs directly." : "Controls CPU speed versus archive size."}</small>
+          </label>
+          <label className="check-label">
+            <input
+              type="checkbox"
+              checked={draft.exclude_caches}
+              onChange={event => setPolicyDraft({ ...draft, exclude_caches: event.target.checked })}
+            />
+            Exclude replaceable map tile caches &amp; session locks
+          </label>
+          <label className="check-label">
+            <input
+              type="checkbox"
+              checked={draft.deduplicate}
+              onChange={event => setPolicyDraft({ ...draft, deduplicate: event.target.checked })}
+            />
+            Enable deduplicated snapshots (reuse unchanged region files across backups)
+          </label>
         </div>
 
         <p className="retention-warning"><span aria-hidden="true">◆</span> Saving tighter limits can expire older Blockstead archives immediately. The newest completed backup is always kept.</p>

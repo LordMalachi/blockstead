@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiUpload, type ImportScan, type ImportUploadResult, type ImportUploadStartResult, type PlayersView, type ProcessState, type Profile, type ProfileDeleteResult, type ProfileRemovalReview, type Schedule } from "../../api/client";
+import { useEventsConnected } from "../../api/useServerEvents";
 import { Button } from "../../components/Button";
 import { FieldNotice, useFieldErrors } from "../../components/FieldError";
 import { StatusBadge } from "../../components/StatusBadge";
@@ -70,7 +71,8 @@ export function ServersPage() {
   const [removing, setRemoving] = useState<Profile | null>(null);
   const [removeFiles, setRemoveFiles] = useState(false);
   const [removeConfirmation, setRemoveConfirmation] = useState("");
-  const state = useQuery({ queryKey: ["state"], queryFn: () => api<ProcessState>("/server/state"), refetchInterval: 1000 });
+  const eventsConnected = useEventsConnected();
+  const state = useQuery({ queryKey: ["state"], queryFn: () => api<ProcessState>("/server/state"), refetchInterval: eventsConnected ? false : 1000 });
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: () => api<Profile[]>("/profiles") });
   const removalReview = useQuery({
     queryKey: ["profile-removal", removing?.id],
@@ -86,7 +88,11 @@ export function ServersPage() {
   });
   const action = useMutation({
     mutationFn: ({ endpoint, body }: { endpoint: string; body?: object }) => api<unknown>(endpoint, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
-    onSuccess: () => { setNotice(""); void client.invalidateQueries(); },
+    onSuccess: () => {
+      setNotice("");
+      void client.invalidateQueries({ queryKey: ["state"] });
+      void client.invalidateQueries({ queryKey: ["profiles"] });
+    },
     onError: error => setNotice(error.message),
   });
   const remove = useMutation({

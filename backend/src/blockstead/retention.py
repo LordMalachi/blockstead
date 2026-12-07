@@ -7,7 +7,12 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .backups import RetentionEntry, backup_directory, select_expired
+from .backups import (
+    RetentionEntry,
+    backup_directory,
+    prune_unreferenced_blobs,
+    select_expired,
+)
 from .models import BackupRecord, Profile
 
 logger = logging.getLogger(__name__)
@@ -67,10 +72,8 @@ def enforce_retention(
     for backup_id in expired_ids:
         record = on_disk[backup_id]
         try:
-            if record.file_name:
-                (directory / record.file_name).unlink(missing_ok=True)
-            if record.manifest_name:
-                (directory / record.manifest_name).unlink(missing_ok=True)
+            for name in {name for name in (record.file_name, record.manifest_name) if name}:
+                (directory / name).unlink(missing_ok=True)
         except OSError:
             # Leave the record alone; a file we could not delete is still there.
             logger.exception("Could not remove expired backup %s", backup_id)
@@ -79,4 +82,6 @@ def enforce_retention(
         record.result = f"{record.result} Removed by the retention policy."
         db.add(record)
         removed.append(backup_id)
+    if removed:
+        prune_unreferenced_blobs(directory)
     return removed

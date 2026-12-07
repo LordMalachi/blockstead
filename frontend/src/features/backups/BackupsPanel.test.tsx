@@ -21,7 +21,7 @@ const completed: BackupRecord = {
   completed_at: "2026-07-17T14:30:01.5Z",
 };
 
-const defaultPolicy: BackupPolicy = { keep_count: 10, keep_days: null, max_total_mb: null, redundancy_enabled: false, destinations: [], storage_path: "/var/lib/blockstead/backups/profile-1" };
+const defaultPolicy: BackupPolicy = { keep_count: 10, keep_days: null, max_total_mb: null, redundancy_enabled: false, destinations: [], compression: "fast", exclude_caches: false, deduplicate: false, storage_path: "/var/lib/blockstead/backups/profile-1" };
 
 const verifiedPreview: RestorePreview = {
   backup_id: "backup-1",
@@ -153,7 +153,7 @@ test("saves retention rules with blank meaning no limit", async () => {
     "/api/v1/profiles/profile-1/backup-policy",
     expect.objectContaining({
       method: "PUT",
-      body: JSON.stringify({ keep_count: 3, keep_days: null, max_total_mb: null, redundancy_enabled: false, destinations: [] }),
+      body: JSON.stringify({ keep_count: 3, keep_days: null, max_total_mb: null, redundancy_enabled: false, destinations: [], compression: "fast", exclude_caches: false, deduplicate: false }),
     }),
   ));
   expect(await screen.findByText(/1 older backup removed/)).toBeVisible();
@@ -179,6 +179,9 @@ test("saves approved redundant backup destinations", async () => {
         max_total_mb: null,
         redundancy_enabled: true,
         destinations: ["/media/backup-drive/minecraft"],
+        compression: "fast",
+        exclude_caches: false,
+        deduplicate: false,
       }),
     }),
   ));
@@ -238,4 +241,31 @@ test("hides the open-folder button when no storage paths are known", async () =>
   await screen.findByText("Protected world.");
 
   expect(screen.queryByRole("button", { name: /Open backup folder/ })).toBeNull();
+});
+
+test("saves compression, cache exclusion, and deduplication policy options", async () => {
+  renderPanel();
+  fireEvent.change(await screen.findByLabelText("Archive compression"), {
+    target: { value: "balanced" },
+  });
+  fireEvent.click(screen.getByLabelText(/Exclude replaceable map tile caches/));
+  fireEvent.click(screen.getByLabelText(/Enable deduplicated snapshots/));
+  fireEvent.click(screen.getByRole("button", { name: "Save backup settings" }));
+
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+    "/api/v1/profiles/profile-1/backup-policy",
+    expect.objectContaining({
+      method: "PUT",
+      body: JSON.stringify({
+        keep_count: 10,
+        keep_days: null,
+        max_total_mb: null,
+        redundancy_enabled: false,
+        destinations: [],
+        compression: "balanced",
+        exclude_caches: true,
+        deduplicate: true,
+      }),
+    }),
+  ));
 });

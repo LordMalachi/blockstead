@@ -1,39 +1,269 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { Button } from "../../components/Button";
 import { useServerScope } from "../servers/scope";
 import { CommandCenter } from "./CommandCenter";
-import { useLiveLogs } from "./useLiveLogs";
+import { useLiveLogStream } from "./useLiveLogs";
+
+type LevelFilter = "all" | "issues" | "chat";
+type LineKind = "error" | "warn" | "chat" | "info";
+
+function classifyLogLine(line: string): LineKind {
+  if (/\[[^\]]*\/(?:ERROR|FATAL)\b|\b(?:ERROR|FATAL)\b:|Exception:|Caused by:/i.test(line)) {
+    return "error";
+  }
+  if (/\[[^\]]*\/WARN\b|\bWARN\b:/i.test(line)) {
+    return "warn";
+  }
+  if (/:\s*(?:<[^>]+>|\[Server\])/.test(line)) {
+    return "chat";
+  }
+  return "info";
+}
 
 export function ConsolePage() {
   const scope = useServerScope();
   const client = useQueryClient();
-  const logs = useLiveLogs();
+  const { lines: allLogs, connected } = useLiveLogStream();
   const [command, setCommand] = useState("");
   const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
+  const [levelFilter, setLevelFilter] = useState<LevelFilter>("all");
+  const [stickToBottom, setStickToBottom] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const historyRef = useRef<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+
   const send = useMutation({
-    mutationFn: (line: string) => api<unknown>("/server/command", { method: "POST", body: JSON.stringify({ command: line }) }),
-    onSuccess: () => { setNotice(""); void client.invalidateQueries({ queryKey: ["state"] }); },
+    mutationFn: (line: string) =>
+      api<unknown>("/server/command", { method: "POST", body: JSON.stringify({ command: line }) }),
+    onSuccess: () => {
+      setNotice("");
+      void client.invalidateQueries({ queryKey: ["state"] });
+    },
     onError: error => setNotice(error.message),
   });
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!command.trim()) return;
+    const trimmed = command.trim();
+    if (!trimmed) return;
+    historyRef.current = [trimmed, ...historyRef.current.filter(item => item !== trimmed)].slice(0, 50);
+    setHistoryIndex(-1);
     send.mutate(command);
     setCommand("");
+  }
+
+  function handleCommandKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    const history = historyRef.current;
+    if (!history.length) return;
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      const nextIndex = Math.min(historyIndex + 1, history.length - 1);
+      setHistoryIndex(nextIndex);
+      setCommand(history[nextIndex]);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (historyIndex <= 0) {
+        setHistoryIndex(-1);
+        setCommand("");
+      } else {
+        const nextIndex = historyIndex - 1;
+        setHistoryIndex(nextIndex);
+        setCommand(history[nextIndex]);
+      }
+    }
   }
 
   // One rolling buffer serves every run, so it still holds lines from profiles that ran
   // earlier. Match on the profile that produced each line, not on who holds the process
   // now, or a previous server's output would be attributed to this one.
-  const lines = logs.filter(entry => entry.profile_id === scope.profile.id);
-  return <section className="card console" id="console">
-    <div className="section-heading"><div><p className="eyebrow">{scope.profile.name}</p><h2>Live server log</h2></div><span className="live-count"><i />{lines.length} lines</span></div>
-    <div className="log" role="log" aria-live="polite">{lines.length ? lines.map(entry => <div key={entry.sequence}><time>{new Date(entry.timestamp).toLocaleTimeString()}</time><span>{entry.line}</span></div>) : <p className="empty">{scope.occupant ? `The log belongs to ${scope.occupant.name}, which is the server running right now.` : "Start this server to see its logs here."}</p>}</div>
-    <CommandCenter profileId={scope.profile.id} running={scope.running} />
-    <details className="raw-command"><summary>Advanced raw command</summary><form className="command" onSubmit={submit}><label htmlFor="command">Minecraft console command</label><div><input id="command" value={command} onChange={event => setCommand(event.target.value)} disabled={!scope.running} placeholder="give PlayerName minecraft:diamond 64" /><Button disabled={!scope.running}>Send command</Button></div><small>Any one-line Minecraft server command is sent to {scope.profile.name}—not to an operating-system shell. Raw commands do not receive guided validation or warnings.</small></form></details>
-    {notice && <p className="error" role="alert">{notice}</p>}
-  </section>;
+  const profileLines = useMemo(
+    () => allLogs.filter(entry => entry.profile_id === scope.profile.id),
+    [allLogs, scope.profile.id],
+  );
+
+  const visibleLines = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return profileLines.filter(entry => {
+      if (needle && !entry.line.toLowerCase().includes(needle)) return false;
+      if (levelFilter === "all") return true;
+      const kind = classifyLogLine(entry.line);
+      if (levelFilter === "issues") return kind === "error" || kind === "warn";
+      return kind === "chat";
+    });
+  }, [profileLines, search, levelFilter]);
+
+  useEffect(() => {
+    const container = logRef.current;
+    if (!container || !stickToBottom) return;
+    container.scrollTop = container.scrollHeight;
+  }, [visibleLines.length, stickToBottom]);
+
+  function handleLogScroll() {
+    const container = logRef.current;
+    if (!container) return;
+    const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 32;
+    setStickToBottom(nearBottom);
+  }
+
+  function jumpToLatest() {
+    const container = logRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
+    setStickToBottom(true);
+  }
+
+  async function copyVisibleLogs() {
+    const text = visibleLines.map(entry => `${entry.timestamp} ${entry.line}`).join("\n");
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setNotice("Clipboard access was blocked by the browser.");
+    }
+  }
+
+  function downloadVisibleLogs() {
+    const text = visibleLines.map(entry => `${entry.timestamp} ${entry.line}`).join("\n");
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${scope.profile.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "server"}.log`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <section className="card console" id="console">
+      <div className="section-heading">
+        <div>
+          <p className="eyebrow">{scope.profile.name}</p>
+          <h2>Live server log</h2>
+        </div>
+        <span className={`live-count${connected ? "" : " live-count--offline"}`}>
+          <i />
+          {visibleLines.length}
+          {visibleLines.length !== profileLines.length ? ` / ${profileLines.length}` : ""} lines
+        </span>
+      </div>
+
+      <div className="console-toolbar">
+        <input
+          type="search"
+          aria-label="Filter console logs"
+          placeholder="Filter console logs…"
+          value={search}
+          onChange={event => setSearch(event.target.value)}
+        />
+        <div className="console-chips" role="group" aria-label="Log severity filter">
+          <button
+            type="button"
+            className={levelFilter === "all" ? "active" : ""}
+            aria-pressed={levelFilter === "all"}
+            onClick={() => setLevelFilter("all")}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            className={levelFilter === "issues" ? "active" : ""}
+            aria-pressed={levelFilter === "issues"}
+            onClick={() => setLevelFilter("issues")}
+          >
+            Warnings &amp; Errors
+          </button>
+          <button
+            type="button"
+            className={levelFilter === "chat" ? "active" : ""}
+            aria-pressed={levelFilter === "chat"}
+            onClick={() => setLevelFilter("chat")}
+          >
+            Chat
+          </button>
+        </div>
+        <div className="console-actions">
+          <Button
+            type="button"
+            className="button--quiet button--small"
+            disabled={visibleLines.length === 0}
+            onClick={() => void copyVisibleLogs()}
+          >
+            {copied ? "Copied" : "Copy"}
+          </Button>
+          <Button
+            type="button"
+            className="button--quiet button--small"
+            disabled={visibleLines.length === 0}
+            onClick={downloadVisibleLogs}
+          >
+            Download .log
+          </Button>
+        </div>
+      </div>
+
+      <div className="console-viewport">
+        <div
+          ref={logRef}
+          className="log"
+          role="log"
+          aria-live="polite"
+          onScroll={handleLogScroll}
+        >
+          {visibleLines.length ? (
+            visibleLines.map(entry => {
+              const kind = classifyLogLine(entry.line);
+              return (
+                <div key={entry.sequence} className={`console-line console-line--${kind}`}>
+                  <time>{new Date(entry.timestamp).toLocaleTimeString()}</time>
+                  <span>{entry.line}</span>
+                </div>
+              );
+            })
+          ) : (
+            <p className="empty">
+              {profileLines.length
+                ? "No log lines match the current filter."
+                : scope.occupant
+                  ? `The log belongs to ${scope.occupant.name}, which is the server running right now.`
+                  : "Start this server to see its logs here."}
+            </p>
+          )}
+        </div>
+        {!stickToBottom && visibleLines.length > 0 && (
+          <button type="button" className="console-jump" onClick={jumpToLatest}>
+            Jump to latest
+          </button>
+        )}
+      </div>
+
+      <CommandCenter profileId={scope.profile.id} running={scope.running} />
+      <details className="raw-command">
+        <summary>Advanced raw command</summary>
+        <form className="command" onSubmit={submit}>
+          <label htmlFor="command">Minecraft console command</label>
+          <div>
+            <input
+              id="command"
+              value={command}
+              onChange={event => setCommand(event.target.value)}
+              onKeyDown={handleCommandKeyDown}
+              disabled={!scope.running}
+              placeholder="give PlayerName minecraft:diamond 64"
+            />
+            <Button disabled={!scope.running}>Send command</Button>
+          </div>
+          <small>
+            Any one-line Minecraft server command is sent to {scope.profile.name}—not to an
+            operating-system shell. Raw commands do not receive guided validation or warnings.
+          </small>
+        </form>
+      </details>
+      {notice && <p className="error" role="alert">{notice}</p>}
+    </section>
+  );
 }

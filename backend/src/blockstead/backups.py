@@ -10,10 +10,16 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
+from typing import Literal, cast
 
 from .host_fs import atomic_write_text, describe_os_error, fsync_path, restrict_to_owner, rmtree
 
 MANIFEST_VERSION = 1
+DEDUP_MANIFEST_VERSION = 2
+VALID_BACKUP_COMPRESSIONS = frozenset({"fast", "balanced", "none"})
+BackupCompression = Literal["fast", "balanced", "none"]
+_BLOBS_DIR = ".blobs"
+_HEX_SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
 #: Extra free space demanded beyond the extracted size before a restore begins.
 RESTORE_DISK_MARGIN_BYTES = 64 * 1024 * 1024
 _STAGING_NAME = ".blockstead-restore.partial"
@@ -30,30 +36,79 @@ class RestoreError(RuntimeError):
     """A restore was refused or failed; messages are safe to show to an owner."""
 
 
+def _copy_blob_atomic(source_file: Path, dest_file: Path) -> None:
+    dest_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = dest_file.with_name(f".{dest_file.name}.partial")
+    try:
+        shutil.copyfile(source_file, temporary)
+        fsync_path(temporary)
+        restrict_to_owner(temporary)
+        os.replace(temporary, dest_file)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _mirror_file_atomic(source_file: Path, dest_dir: Path, name: str) -> None:
+    temporary = dest_dir / f".{name}.partial"
+    try:
+        shutil.copyfile(source_file, temporary)
+        # copyfile does not fsync; force the mirrored copy to disk
+        # before it becomes visible under its real name, since a
+        # mirror destination is often removable or network storage.
+        fsync_path(temporary)
+        restrict_to_owner(temporary)
+        os.replace(temporary, dest_dir / name)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def mirror_backup_archive(
     source_root: Path,
     profile_id: str,
     archive: "BackupArchive",
     destinations: list[Path],
 ) -> tuple[list[str], list[str]]:
-    """Copy an archive and manifest to independent, owner-approved folders."""
+    """Copy an archive (or deduplicated snapshot + blobs) and manifest to approved folders."""
 
     source = backup_directory(source_root, profile_id)
+    is_dedup = archive.file_name == archive.manifest_name
+    referenced_hashes: list[str] = []
+    if is_dedup:
+        try:
+            loaded = json.loads((source / archive.manifest_name).read_text(encoding="utf-8"))
+            files = loaded.get("files") if isinstance(loaded, dict) else None
+            if isinstance(files, list):
+                seen_hashes: set[str] = set()
+                for entry in files:
+                    if isinstance(entry, dict):
+                        sha = entry.get("sha256")
+                        if (
+                            isinstance(sha, str)
+                            and _HEX_SHA256.fullmatch(sha)
+                            and sha not in seen_hashes
+                        ):
+                            seen_hashes.add(sha)
+                            referenced_hashes.append(sha)
+        except (OSError, ValueError):
+            return [], [str(root) for root in destinations]
+
     copied: list[str] = []
     failed: list[str] = []
     for root in destinations:
         try:
             target = root / "blockstead-backups" / profile_id
             target.mkdir(parents=True, exist_ok=True, mode=0o700)
-            for name in (archive.file_name, archive.manifest_name):
-                temporary = target / f".{name}.partial"
-                shutil.copyfile(source / name, temporary)
-                # copyfile does not fsync; force the mirrored copy to disk
-                # before it becomes visible under its real name, since a
-                # mirror destination is often removable or network storage.
-                fsync_path(temporary)
-                restrict_to_owner(temporary)
-                os.replace(temporary, target / name)
+            if is_dedup:
+                for sha in referenced_hashes:
+                    blob_dst = target / _BLOBS_DIR / sha[:2] / sha
+                    if not blob_dst.is_file():
+                        _copy_blob_atomic(source / _BLOBS_DIR / sha[:2] / sha, blob_dst)
+                _mirror_file_atomic(source / archive.manifest_name, target, archive.manifest_name)
+            else:
+                for name in (archive.file_name, archive.manifest_name):
+                    _mirror_file_atomic(source / name, target, name)
             copied.append(str(root))
         except OSError:
             failed.append(str(root))
@@ -186,6 +241,138 @@ def world_roots(server_directory: Path) -> list[Path]:
     return sorted(roots, key=lambda path: path.name)
 
 
+def _is_excluded_cache_path(parts: tuple[str, ...]) -> bool:
+    if not parts:
+        return False
+    if parts[-1] == "session.lock":
+        return True
+    sub = parts[1:]
+    if "squaremap" in sub or "bluemap" in sub:
+        return True
+    for index in range(len(sub) - 2):
+        if sub[index : index + 3] == ("dynmap", "web", "tiles"):
+            return True
+    return False
+
+
+def _tree_sha256(
+    directories: list[str], files: list[tuple[str, str, int]]
+) -> str:
+    digest = hashlib.sha256()
+    for rel_path, sha, size in sorted(files):
+        digest.update(f"{rel_path}\0{sha}\0{size}\n".encode())
+    for rel_dir in sorted(directories):
+        digest.update(f"DIR\0{rel_dir}\n".encode())
+    return digest.hexdigest()
+
+
+def _create_dedup_snapshot(
+    roots: list[Path],
+    destination: Path,
+    *,
+    backup_id: str,
+    profile_id: str,
+    profile_name: str,
+    distribution: str,
+    minecraft_version: str | None,
+    application_version: str,
+    trigger: str,
+    created_at: datetime,
+    stamp: str,
+    exclude_caches: bool,
+) -> BackupArchive:
+    manifest_name = f"{stamp}-{backup_id[:8]}.manifest.json"
+    manifest_path = destination / manifest_name
+    blobs_root = destination / _BLOBS_DIR
+    blobs_root.mkdir(parents=True, exist_ok=True)
+    restrict_to_owner(blobs_root)
+
+    excluded_links = 0
+    directories: list[str] = []
+    file_entries: list[dict[str, object]] = []
+    hash_tuples: list[tuple[str, str, int]] = []
+    total_size = 0
+
+    for root in roots:
+        directories.append(root.name)
+        for current, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+            current_path = Path(current)
+            rel_current = current_path.relative_to(root)
+            kept_dirs: list[str] = []
+            for dname in sorted(dirnames):
+                candidate = current_path / dname
+                if candidate.is_symlink():
+                    excluded_links += 1
+                    continue
+                rel_parts = (root.name, *rel_current.parts, dname)
+                if exclude_caches and _is_excluded_cache_path(rel_parts):
+                    continue
+                kept_dirs.append(dname)
+                directories.append(PurePosixPath(*rel_parts).as_posix())
+            dirnames[:] = kept_dirs
+
+            for fname in sorted(filenames):
+                candidate = current_path / fname
+                if candidate.is_symlink():
+                    excluded_links += 1
+                    continue
+                rel_parts = (root.name, *rel_current.parts, fname)
+                if exclude_caches and _is_excluded_cache_path(rel_parts):
+                    continue
+                if not candidate.is_file():
+                    continue
+                rel_posix = PurePosixPath(*rel_parts).as_posix()
+                file_sha = _sha256_of(candidate)
+                file_size = candidate.stat().st_size
+                blob_path = blobs_root / file_sha[:2] / file_sha
+                if not blob_path.is_file():
+                    _copy_blob_atomic(candidate, blob_path)
+                total_size += file_size
+                hash_tuples.append((rel_posix, file_sha, file_size))
+                file_entries.append({"path": rel_posix, "sha256": file_sha, "size": file_size})
+
+    directories.sort()
+    file_entries.sort(key=lambda item: str(item["path"]))
+    tree_sha = _tree_sha256(directories, hash_tuples)
+    manifest = {
+        "manifest_version": DEDUP_MANIFEST_VERSION,
+        "backup_id": backup_id,
+        "profile_id": profile_id,
+        "profile_name": profile_name,
+        "distribution": distribution,
+        "minecraft_version": minecraft_version,
+        "loader_version": None,
+        "created_at": created_at.astimezone(timezone.utc).isoformat(),  # noqa: UP017
+        "method": "world_snapshot_dedup",
+        "trigger": trigger,
+        "included_paths": [root.name for root in roots],
+        "excluded_links": excluded_links,
+        "directories": directories,
+        "files": file_entries,
+        "archive": {
+            "file_name": manifest_name,
+            "format": "dedup-v2",
+            "size_bytes": total_size,
+            "file_count": len(file_entries),
+            "sha256": tree_sha,
+        },
+        "application_version": application_version,
+    }
+    atomic_write_text(
+        manifest_path,
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        before_replace=restrict_to_owner,
+    )
+    return BackupArchive(
+        file_name=manifest_name,
+        manifest_name=manifest_name,
+        size_bytes=total_size,
+        sha256=tree_sha,
+        included_paths=tuple(root.name for root in roots),
+        excluded_links=excluded_links,
+    )
+
+
 def create_backup_archive(
     profile_id: str,
     server_directory: Path,
@@ -198,7 +385,13 @@ def create_backup_archive(
     minecraft_version: str | None,
     application_version: str,
     trigger: str,
+    compression: str = "fast",
+    exclude_caches: bool = False,
+    deduplicate: bool = False,
 ) -> BackupArchive:
+    if compression not in VALID_BACKUP_COMPRESSIONS:
+        raise BackupError(f"Unsupported backup compression mode: {compression}")
+
     # Pre-restore copies look like worlds, but archiving them would double every
     # backup after a restore and nest another copy inside the next restore.
     roots = [
@@ -211,7 +404,28 @@ def create_backup_archive(
     destination.mkdir(parents=True, exist_ok=True)
     restrict_to_owner(destination)
     stamp = created_at.strftime("%Y%m%d-%H%M%S")
-    file_name = f"{stamp}-{backup_id[:8]}.tar.gz"
+
+    if deduplicate:
+        try:
+            return _create_dedup_snapshot(
+                roots,
+                destination,
+                backup_id=backup_id,
+                profile_id=profile_id,
+                profile_name=profile_name,
+                distribution=distribution,
+                minecraft_version=minecraft_version,
+                application_version=application_version,
+                trigger=trigger,
+                created_at=created_at,
+                stamp=stamp,
+                exclude_caches=exclude_caches,
+            )
+        except OSError as exc:
+            raise BackupError("The world snapshot could not be written.") from exc
+
+    extension = ".tar" if compression == "none" else ".tar.gz"
+    file_name = f"{stamp}-{backup_id[:8]}{extension}"
     manifest_name = f"{stamp}-{backup_id[:8]}.manifest.json"
     archive_path = destination / file_name
     manifest_path = destination / manifest_name
@@ -226,12 +440,22 @@ def create_backup_archive(
         if member.issym() or member.islnk():
             excluded_links += 1
             return None
+        if exclude_caches and _is_excluded_cache_path(PurePosixPath(member.name).parts):
+            return None
         return member
 
     try:
-        with tarfile.open(partial_path, "w:gz", format=tarfile.PAX_FORMAT) as archive:
-            for root in roots:
-                archive.add(root, arcname=root.name, recursive=True, filter=keep_member)
+        if compression == "none":
+            with tarfile.open(partial_path, "w:", format=tarfile.PAX_FORMAT) as archive:
+                for root in roots:
+                    archive.add(root, arcname=root.name, recursive=True, filter=keep_member)
+        else:
+            level = 1 if compression == "fast" else 6
+            with tarfile.open(
+                partial_path, "w:gz", compresslevel=level, format=tarfile.PAX_FORMAT
+            ) as archive:
+                for root in roots:
+                    archive.add(root, arcname=root.name, recursive=True, filter=keep_member)
         fsync_path(partial_path)
         restrict_to_owner(partial_path)
         sha256 = _sha256_of(partial_path)
@@ -246,6 +470,7 @@ def create_backup_archive(
             "loader_version": None,
             "created_at": created_at.astimezone(timezone.utc).isoformat(),  # noqa: UP017
             "method": "world_archive",
+            "compression": compression,
             "trigger": trigger,
             "included_paths": [root.name for root in roots],
             "excluded_links": excluded_links,
@@ -289,9 +514,92 @@ def _load_manifest(manifest_path: Path) -> dict[str, object]:
         ) from exc
     except (OSError, ValueError) as exc:
         raise RestoreError("This backup's manifest could not be read.") from exc
-    if not isinstance(loaded, dict) or loaded.get("manifest_version") != MANIFEST_VERSION:
+    if not isinstance(loaded, dict) or loaded.get("manifest_version") not in {
+        MANIFEST_VERSION,
+        DEDUP_MANIFEST_VERSION,
+    }:
         raise RestoreError("This backup's manifest has an unsupported format.")
     return loaded
+
+
+def _safe_snapshot_path(raw: object, allowed_roots: frozenset[str]) -> str:
+    if not isinstance(raw, str) or not raw:
+        raise RestoreError("This backup's manifest contains an invalid file path.")
+    path = PurePosixPath(raw)
+    if path.is_absolute() or any(part in {"..", ""} for part in path.parts):
+        raise RestoreError("This backup contains an unsafe file path and will not be restored.")
+    if path.parts[0] not in allowed_roots:
+        raise RestoreError(
+            "This backup contains files outside its recorded world folders "
+            "and will not be restored."
+        )
+    return path.as_posix()
+
+
+def _validate_dedup_snapshot(
+    destination_root: Path,
+    profile_id: str,
+    manifest: dict[str, object],
+    expected_sha256: str | None,
+) -> tuple[list[str], list[tuple[str, str, int]], int]:
+    described = manifest.get("archive")
+    if (
+        not isinstance(described, dict)
+        or described.get("format") != "dedup-v2"
+        or not isinstance(described.get("size_bytes"), int)
+        or not isinstance(described.get("sha256"), str)
+    ):
+        raise RestoreError("This backup's manifest has an unsupported format.")
+    if expected_sha256 is not None and described["sha256"] != expected_sha256:
+        raise RestoreError(
+            "This backup's manifest does not match Blockstead's records and will not be restored."
+        )
+    allowed_roots = frozenset(_manifest_roots(manifest))
+    raw_dirs = manifest.get("directories")
+    raw_files = manifest.get("files")
+    if not isinstance(raw_dirs, list) or not isinstance(raw_files, list):
+        raise RestoreError("This backup's manifest has an unsupported format.")
+    directories = [_safe_snapshot_path(item, allowed_roots) for item in raw_dirs]
+    files: list[tuple[str, str, int]] = []
+    total_size = 0
+    for entry in raw_files:
+        if not isinstance(entry, dict):
+            raise RestoreError("This backup's manifest has an unsupported format.")
+        rel_path = _safe_snapshot_path(entry.get("path"), allowed_roots)
+        sha = entry.get("sha256")
+        size = entry.get("size")
+        if (
+            not isinstance(sha, str)
+            or not _HEX_SHA256.fullmatch(sha)
+            or not isinstance(size, int)
+            or isinstance(size, bool)
+            or size < 0
+        ):
+            raise RestoreError("This backup's manifest has an unsupported format.")
+        files.append((rel_path, sha, size))
+        total_size += size
+    if total_size != described["size_bytes"]:
+        raise RestoreError("This backup's snapshot size does not match its manifest.")
+    if _tree_sha256(directories, files) != described["sha256"]:
+        raise RestoreError("This backup's snapshot failed tree checksum verification.")
+
+    directory = backup_directory(destination_root, profile_id)
+    verified_blobs: dict[str, int] = {}
+    for _, sha, size in files:
+        expected_blob_size = verified_blobs.get(sha)
+        if expected_blob_size is not None:
+            if expected_blob_size != size:
+                raise RestoreError("This backup's snapshot contains inconsistent blob sizes.")
+            continue
+        blob_path = directory / _BLOBS_DIR / sha[:2] / sha
+        if not blob_path.is_file():
+            raise RestoreError("A content blob required by this backup is missing.")
+        if blob_path.stat().st_size != size or _sha256_of(blob_path) != sha:
+            raise RestoreError(
+                "This backup failed blob checksum verification and will not be restored."
+            )
+        verified_blobs[sha] = size
+    return directories, files, total_size
 
 
 def verify_backup_archive(
@@ -312,6 +620,10 @@ def verify_backup_archive(
     archive_path = _stored_file(destination_root, profile_id, file_name)
     manifest_path = _stored_file(destination_root, profile_id, manifest_name)
     manifest = _load_manifest(manifest_path)
+    if manifest.get("manifest_version") == DEDUP_MANIFEST_VERSION:
+        _validate_dedup_snapshot(destination_root, profile_id, manifest, expected_sha256)
+        return manifest
+
     described = manifest.get("archive")
     if (
         not isinstance(described, dict)
@@ -380,6 +692,23 @@ def _manifest_roots(manifest: dict[str, object]) -> tuple[str, ...]:
     return tuple(included)
 
 
+def _materialize_dedup_snapshot(
+    backup_dir: Path,
+    directories: list[str],
+    files: list[tuple[str, str, int]],
+    staging: Path,
+) -> int:
+    for rel_dir in directories:
+        (staging / rel_dir).mkdir(parents=True, exist_ok=True)
+    staged_bytes = 0
+    for rel_path, sha, size in files:
+        target = staging / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(backup_dir / _BLOBS_DIR / sha[:2] / sha, target)
+        staged_bytes += size
+    return staged_bytes
+
+
 def plan_restore(
     destination_root: Path,
     profile_id: str,
@@ -392,14 +721,19 @@ def plan_restore(
         destination_root, profile_id, file_name, manifest_name, expected_sha256
     )
     roots = _manifest_roots(manifest)
-    archive_path = _stored_file(destination_root, profile_id, file_name)
     total_bytes = 0
-    try:
-        with tarfile.open(archive_path, "r:gz") as archive:
-            for member in _validated_members(archive, frozenset(roots)):
-                total_bytes += max(member.size, 0)
-    except tarfile.TarError as exc:
-        raise RestoreError("This backup's archive could not be read.") from exc
+    if manifest.get("manifest_version") == DEDUP_MANIFEST_VERSION:
+        described_inner = manifest["archive"]
+        assert isinstance(described_inner, dict)
+        total_bytes = cast(int, described_inner["size_bytes"])
+    else:
+        archive_path = _stored_file(destination_root, profile_id, file_name)
+        try:
+            with tarfile.open(archive_path, "r:*") as archive:
+                for member in _validated_members(archive, frozenset(roots)):
+                    total_bytes += max(member.size, 0)
+        except tarfile.TarError as exc:
+            raise RestoreError("This backup's archive could not be read.") from exc
 
     worlds_replaced = tuple(
         name for name in roots if (server_directory / name).exists()
@@ -450,7 +784,9 @@ def perform_restore(
         server_directory,
         expected_sha256,
     )
-    archive_path = _stored_file(destination_root, profile_id, file_name)
+    manifest = verify_backup_archive(
+        destination_root, profile_id, file_name, manifest_name, expected_sha256
+    )
     staging = server_directory / _STAGING_NAME
     try:
         if staging.exists():
@@ -461,13 +797,22 @@ def perform_restore(
         raise RestoreError(describe_os_error(exc, staging)) from exc
 
     try:
-        with tarfile.open(archive_path, "r:gz") as archive:
-            if _DATA_FILTER is not None:
-                archive.extraction_filter = _DATA_FILTER
-            for member in _validated_members(archive, frozenset(plan.included_paths)):
-                # Attributes are deliberately not preserved: extracted files get
-                # fresh service-account ownership and umask permissions.
-                archive.extract(member, path=staging, set_attrs=False)
+        if manifest.get("manifest_version") == DEDUP_MANIFEST_VERSION:
+            directories, files, _ = _validate_dedup_snapshot(
+                destination_root, profile_id, manifest, expected_sha256
+            )
+            _materialize_dedup_snapshot(
+                backup_directory(destination_root, profile_id), directories, files, staging
+            )
+        else:
+            archive_path = _stored_file(destination_root, profile_id, file_name)
+            with tarfile.open(archive_path, "r:*") as archive:
+                if _DATA_FILTER is not None:
+                    archive.extraction_filter = _DATA_FILTER
+                for member in _validated_members(archive, frozenset(plan.included_paths)):
+                    # Attributes are deliberately not preserved: extracted files get
+                    # fresh service-account ownership and umask permissions.
+                    archive.extract(member, path=staging, set_attrs=False)
     except (OSError, tarfile.TarError) as exc:
         # A RestoreError is about to be raised regardless of whether this
         # cleanup succeeds, so a failure here is genuinely best-effort.
@@ -573,7 +918,9 @@ def perform_recovery_drill(
             f"About {plan.required_bytes // (1024 * 1024)} MB is needed."
         )
 
-    archive_path = _stored_file(destination_root, profile_id, file_name)
+    manifest = verify_backup_archive(
+        destination_root, profile_id, file_name, manifest_name, expected_sha256
+    )
     try:
         with tempfile.TemporaryDirectory(
             prefix=f"recovery-{profile_id[:8]}-", dir=drill_root
@@ -581,13 +928,27 @@ def perform_recovery_drill(
             staging = Path(temporary)
             staged_bytes = 0
             try:
-                with tarfile.open(archive_path, "r:gz") as archive:
-                    if _DATA_FILTER is not None:
-                        archive.extraction_filter = _DATA_FILTER
-                    for member in _validated_members(archive, frozenset(plan.included_paths)):
-                        if member.isfile():
-                            staged_bytes += max(member.size, 0)
-                        archive.extract(member, path=staging, set_attrs=False)
+                if manifest.get("manifest_version") == DEDUP_MANIFEST_VERSION:
+                    directories, files, _ = _validate_dedup_snapshot(
+                        destination_root, profile_id, manifest, expected_sha256
+                    )
+                    staged_bytes = _materialize_dedup_snapshot(
+                        backup_directory(destination_root, profile_id),
+                        directories,
+                        files,
+                        staging,
+                    )
+                else:
+                    archive_path = _stored_file(destination_root, profile_id, file_name)
+                    with tarfile.open(archive_path, "r:*") as archive:
+                        if _DATA_FILTER is not None:
+                            archive.extraction_filter = _DATA_FILTER
+                        for member in _validated_members(
+                            archive, frozenset(plan.included_paths)
+                        ):
+                            if member.isfile():
+                                staged_bytes += max(member.size, 0)
+                            archive.extract(member, path=staging, set_attrs=False)
             except (OSError, tarfile.TarError) as exc:
                 raise RestoreError(
                     "The backup could not be staged for a recovery drill."
@@ -648,3 +1009,86 @@ def select_expired(
             if used > budget:
                 expired[entry.backup_id] = True
     return [entry.backup_id for entry in ordered if entry.backup_id in expired]
+
+
+def export_portable_archive(
+    destination_root: Path,
+    profile_id: str,
+    manifest_name: str,
+    output_path: Path,
+    expected_sha256: str | None = None,
+) -> None:
+    """Materialize a verified deduplicated snapshot into a portable ``.tar.gz``."""
+
+    manifest_path = _stored_file(destination_root, profile_id, manifest_name)
+    manifest = _load_manifest(manifest_path)
+    if manifest.get("manifest_version") != DEDUP_MANIFEST_VERSION:
+        raise RestoreError("Only deduplicated snapshots need portable archive export.")
+    directories, files, _ = _validate_dedup_snapshot(
+        destination_root, profile_id, manifest, expected_sha256
+    )
+    directory = backup_directory(destination_root, profile_id)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    partial_path = output_path.with_name(f".{output_path.name}.partial")
+    try:
+        with tarfile.open(
+            partial_path, "w:gz", compresslevel=1, format=tarfile.PAX_FORMAT
+        ) as archive:
+            for rel_dir in directories:
+                info = tarfile.TarInfo(rel_dir)
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                archive.addfile(info)
+            for rel_path, sha, _ in files:
+                blob = directory / _BLOBS_DIR / sha[:2] / sha
+                archive.add(blob, arcname=rel_path, recursive=False)
+        restrict_to_owner(partial_path)
+        os.replace(partial_path, output_path)
+    except (OSError, tarfile.TarError) as exc:
+        partial_path.unlink(missing_ok=True)
+        raise RestoreError("Could not build a portable download archive for this backup.") from exc
+
+
+def prune_unreferenced_blobs(directory: Path) -> int:
+    """Remove deduplicated blobs no longer referenced by any surviving manifest."""
+
+    blobs_root = directory / _BLOBS_DIR
+    if not blobs_root.is_dir():
+        return 0
+    referenced: set[str] = set()
+    for manifest_file in directory.glob("*.manifest.json"):
+        try:
+            loaded = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # Keep referenced hashes conservative if any manifest cannot be read.
+            return 0
+        if not isinstance(loaded, dict) or loaded.get("manifest_version") != DEDUP_MANIFEST_VERSION:
+            continue
+        files = loaded.get("files")
+        if not isinstance(files, list):
+            return 0
+        for entry in files:
+            if isinstance(entry, dict):
+                sha = entry.get("sha256")
+                if isinstance(sha, str) and _HEX_SHA256.fullmatch(sha):
+                    referenced.add(sha)
+
+    removed = 0
+    for shard in list(blobs_root.iterdir()):
+        if not shard.is_dir() or shard.is_symlink():
+            continue
+        for blob in list(shard.iterdir()):
+            if not blob.is_file() or blob.is_symlink() or blob.name.startswith("."):
+                continue
+            if blob.name not in referenced:
+                try:
+                    blob.unlink()
+                    removed += 1
+                except OSError:
+                    continue
+        try:
+            if not any(shard.iterdir()):
+                shard.rmdir()
+        except OSError:
+            pass
+    return removed

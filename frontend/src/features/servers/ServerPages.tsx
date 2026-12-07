@@ -1,54 +1,82 @@
-import { ExtensionsPanel } from "../extensions/ExtensionsPanel";
-import { FilesPanel } from "../files/FilesPanel";
-import { MaintenancePanel } from "../maintenance/MaintenancePanel";
-import { PlayersPanel } from "../players/PlayersPanel";
-import { SchedulePanel } from "../schedule/SchedulePanel";
-import { MinecraftVersionCard } from "../settings/MinecraftVersionCard";
-import { SettingsPanel } from "../settings/SettingsPanel";
-import { WorldCarePage as WorldCareWorkspace } from "../worldcare/WorldCarePage";
+import { lazy, Suspense } from "react";
 import { useServerScope } from "./scope";
+
+const BackupsPanel = lazy(() =>
+  import("../backups/BackupsPanel").then(mod => ({ default: mod.BackupsPanel })),
+);
+const ExtensionsPanel = lazy(() =>
+  import("../extensions/ExtensionsPanel").then(mod => ({ default: mod.ExtensionsPanel })),
+);
+const FilesPanel = lazy(() =>
+  import("../files/FilesPanel").then(mod => ({ default: mod.FilesPanel })),
+);
+const MaintenancePanel = lazy(() =>
+  import("../maintenance/MaintenancePanel").then(mod => ({ default: mod.MaintenancePanel })),
+);
+const PlayersPanel = lazy(() =>
+  import("../players/PlayersPanel").then(mod => ({ default: mod.PlayersPanel })),
+);
+const SchedulePanel = lazy(() =>
+  import("../schedule/SchedulePanel").then(mod => ({ default: mod.SchedulePanel })),
+);
+const MinecraftVersionCard = lazy(() =>
+  import("../settings/MinecraftVersionCard").then(mod => ({ default: mod.MinecraftVersionCard })),
+);
+const RuntimeSettingsCard = lazy(() =>
+  import("../settings/RuntimeSettingsCard").then(mod => ({ default: mod.RuntimeSettingsCard })),
+);
+const SettingsPanel = lazy(() =>
+  import("../settings/SettingsPanel").then(mod => ({ default: mod.SettingsPanel })),
+);
+const WorldCareWorkspace = lazy(() =>
+  import("../worldcare/WorldCarePage").then(mod => ({ default: mod.WorldCarePage })),
+);
+
+function SectionFallback() {
+  return <section className="card"><p className="empty-note">Loading section…</p></section>;
+}
 
 export function PlayersPage() {
   const scope = useServerScope();
-  return <PlayersPanel profileId={scope.profile.id} running={scope.running} />;
+  return <Suspense fallback={<SectionFallback />}><PlayersPanel profileId={scope.profile.id} running={scope.running} /></Suspense>;
 }
 
 export function ModsPage() {
   const scope = useServerScope();
-  return <ExtensionsPanel profileId={scope.profile.id} stopped={scope.stopped} />;
+  return <Suspense fallback={<SectionFallback />}><ExtensionsPanel profileId={scope.profile.id} stopped={scope.stopped} /></Suspense>;
 }
 
 export function SchedulePage() {
   const scope = useServerScope();
-  return <SchedulePanel profileId={scope.profile.id} />;
+  return <Suspense fallback={<SectionFallback />}><SchedulePanel profileId={scope.profile.id} /></Suspense>;
 }
 
 export function BackupsPage() {
   const scope = useServerScope();
-  return <BackupsPanel profileId={scope.profile.id} running={scope.running} serverState={scope.state} />;
+  return <Suspense fallback={<SectionFallback />}><BackupsPanel profileId={scope.profile.id} running={scope.running} serverState={scope.state} /></Suspense>;
 }
 
 export function SettingsPage() {
   const scope = useServerScope();
   // The recorded Minecraft version belongs to the profile rather than to
   // server.properties, so it stays visible even when that file cannot be read.
-  return <>
+  return <Suspense fallback={<SectionFallback />}>
     <MinecraftVersionCard profile={scope.profile} />
+    <RuntimeSettingsCard profileId={scope.profile.id} running={scope.running} />
     <SettingsPanel profileId={scope.profile.id} running={scope.running} />
-  </>;
+  </Suspense>;
 }
 
 export function MaintenancePage() {
   const scope = useServerScope();
-  return <MaintenancePanel profileId={scope.profile.id} />;
+  return <Suspense fallback={<SectionFallback />}><MaintenancePanel profileId={scope.profile.id} /></Suspense>;
 }
 
 export function FilesPage() {
   const scope = useServerScope();
-  return <FilesPanel profileId={scope.profile.id} distribution={scope.profile.distribution} stopped={scope.stopped} />;
+  return <Suspense fallback={<SectionFallback />}><FilesPanel profileId={scope.profile.id} distribution={scope.profile.distribution} stopped={scope.stopped} /></Suspense>;
 }
 
 export function WorldCarePage() {
-  return <WorldCareWorkspace />;
+  return <Suspense fallback={<SectionFallback />}><WorldCareWorkspace /></Suspense>;
 }
-import { BackupsPanel } from "../backups/BackupsPanel";

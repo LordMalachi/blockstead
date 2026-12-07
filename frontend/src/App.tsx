@@ -1,19 +1,47 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { api, getCsrf, setOnAuthExpired, type AppRole, type Session } from "./api/client";
 import { AuthPage } from "./features/auth/AuthPage";
-import { ActivityPage } from "./features/activity/ActivityPage";
-import { ConsolePage } from "./features/console/ConsolePage";
-import { HelpPage } from "./features/help/HelpPage";
 import { WalkthroughProvider } from "./features/help/Walkthrough";
 import { OverviewPage } from "./features/servers/OverviewPage";
 import { ServerLayout } from "./features/servers/ServerLayout";
-import { BackupsPage, FilesPage, MaintenancePage, ModsPage, PlayersPage, SchedulePage, SettingsPage, WorldCarePage } from "./features/servers/ServerPages";
+import {
+  BackupsPage,
+  FilesPage,
+  MaintenancePage,
+  ModsPage,
+  PlayersPage,
+  SchedulePage,
+  SettingsPage,
+  WorldCarePage,
+} from "./features/servers/ServerPages";
 import { ServersPage } from "./features/servers/ServersPage";
 import { AppShell } from "./features/shell/AppShell";
 import { useRole } from "./features/shell/role";
-import { SystemPage } from "./features/system/SystemPage";
-import { AccountPage } from "./features/system/AccountPage";
+
+const ConsolePage = lazy(() =>
+  import("./features/console/ConsolePage").then(mod => ({ default: mod.ConsolePage })),
+);
+const SystemPage = lazy(() =>
+  import("./features/system/SystemPage").then(mod => ({ default: mod.SystemPage })),
+);
+const AccountPage = lazy(() =>
+  import("./features/system/AccountPage").then(mod => ({ default: mod.AccountPage })),
+);
+const ActivityPage = lazy(() =>
+  import("./features/activity/ActivityPage").then(mod => ({ default: mod.ActivityPage })),
+);
+const HelpPage = lazy(() =>
+  import("./features/help/HelpPage").then(mod => ({ default: mod.HelpPage })),
+);
+
+function RouteFallback() {
+  return <section className="card"><p className="empty-note">Loading…</p></section>;
+}
+
+function LazyRoute({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<RouteFallback />}>{children}</Suspense>;
+}
 
 type View = "loading" | "setup" | "login" | "dashboard";
 function OwnerRoute({ children }: { children: ReactNode }) {
@@ -38,7 +66,7 @@ export default function App() {
       <Route path="servers/:profileId" element={<ServerLayout />}>
         <Route index element={<Navigate to="overview" replace />} />
         <Route path="overview" element={<OverviewPage />} />
-        <Route path="console" element={<OwnerRoute><ConsolePage /></OwnerRoute>} />
+        <Route path="console" element={<OwnerRoute><LazyRoute><ConsolePage /></LazyRoute></OwnerRoute>} />
         <Route path="players" element={<PlayersPage />} />
         <Route path="mods" element={<OwnerRoute><ModsPage /></OwnerRoute>} />
         <Route path="backups" element={<BackupsPage />} />
@@ -48,10 +76,10 @@ export default function App() {
         <Route path="files" element={<OwnerRoute><FilesPage /></OwnerRoute>} />
         <Route path="world-care" element={<WorldCarePage />} />
       </Route>
-      <Route path="system" element={<OwnerRoute><SystemPage /></OwnerRoute>} />
-      <Route path="account" element={<AccountPage />} />
-      <Route path="activity" element={<ActivityPage />} />
-      <Route path="help" element={<HelpPage />} />
+      <Route path="system" element={<OwnerRoute><LazyRoute><SystemPage /></LazyRoute></OwnerRoute>} />
+      <Route path="account" element={<LazyRoute><AccountPage /></LazyRoute>} />
+      <Route path="activity" element={<LazyRoute><ActivityPage /></LazyRoute>} />
+      <Route path="help" element={<LazyRoute><HelpPage /></LazyRoute>} />
       <Route path="*" element={<Navigate to="/servers" replace />} />
     </Route>
   </Routes></WalkthroughProvider>;

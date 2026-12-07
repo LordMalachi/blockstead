@@ -12,7 +12,10 @@ import pytest
 from blockstead.backups import (
     RestoreError,
     RetentionEntry,
+    backup_directory,
     create_backup_archive,
+    export_portable_archive,
+    perform_recovery_drill,
     perform_restore,
     plan_restore,
     select_expired,
@@ -388,3 +391,59 @@ def test_stored_names_cannot_traverse(tmp_path: Path) -> None:
 
     with pytest.raises(RestoreError, match="not usable"):
         plan_restore(data, "profile-1", "../../../etc/passwd", "manifest.json", server)
+
+
+def test_dedup_snapshot_verify_drill_export_and_restore(tmp_path: Path) -> None:
+    server = make_server(tmp_path, {"world": b"v1-world"})
+    data = tmp_path / "data"
+    archive = create_backup_archive(
+        "profile-1",
+        server,
+        data,
+        "deadbeef-1234",
+        NOW,
+        profile_name="Fixture",
+        distribution="vanilla",
+        minecraft_version="1.21.9",
+        application_version="0.1.0",
+        trigger="manual",
+        deduplicate=True,
+    )
+    (server / "world" / "level.dat").write_bytes(b"corrupted-after-backup")
+
+    verified = verify_backup_archive(
+        data, "profile-1", archive.file_name, archive.manifest_name, archive.sha256
+    )
+    assert verified["manifest_version"] == 2
+
+    drill_root = tmp_path / "drills"
+    drill = perform_recovery_drill(
+        data,
+        "profile-1",
+        archive.file_name,
+        archive.manifest_name,
+        server,
+        drill_root,
+        archive.sha256,
+    )
+    assert drill.staged_paths == ("world",)
+
+    portable = tmp_path / "portable.tar.gz"
+    export_portable_archive(data, "profile-1", archive.manifest_name, portable, archive.sha256)
+    with tarfile.open(portable, "r:gz") as tar:
+        assert "world/level.dat" in tar.getnames()
+
+    res = perform_restore(
+        data, "profile-1", archive.file_name, archive.manifest_name, server, NOW, archive.sha256
+    )
+    assert res.restored_paths == ("world",)
+    assert (server / "world" / "level.dat").read_bytes() == b"v1-world"
+
+    # Blob tampering is detected cleanly on subsequent verify.
+    first_sha = verified["files"][0]["sha256"]
+    blob_path = backup_directory(data, "profile-1") / ".blobs" / first_sha[:2] / first_sha
+    blob_path.write_bytes(b"tampered")
+    with pytest.raises(RestoreError, match="blob checksum verification"):
+        verify_backup_archive(
+            data, "profile-1", archive.file_name, archive.manifest_name, archive.sha256
+        )

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Navigate, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ProcessState, type Profile } from "../../api/client";
+import { useEventsConnected } from "../../api/useServerEvents";
 import { Button } from "../../components/Button";
 import { useRole } from "../shell/role";
 import { scopeFor } from "./scope";
@@ -15,11 +16,17 @@ export function ServerLayout() {
   const [notice, setNotice] = useState("");
   const role = useRole();
   const owner = role === "owner";
-  const state = useQuery({ queryKey: ["state"], queryFn: () => api<ProcessState>("/server/state"), refetchInterval: 1000 });
+  const eventsConnected = useEventsConnected();
+  const state = useQuery({ queryKey: ["state"], queryFn: () => api<ProcessState>("/server/state"), refetchInterval: eventsConnected ? false : 1000 });
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: () => api<Profile[]>("/profiles") });
   const action = useMutation({
     mutationFn: ({ endpoint, body }: { endpoint: string; body?: object }) => api<unknown>(endpoint, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
-    onSuccess: () => { setNotice(""); void client.invalidateQueries(); },
+    onSuccess: () => {
+      setNotice("");
+      void client.invalidateQueries({ queryKey: ["state"] });
+      void client.invalidateQueries({ queryKey: ["profiles"] });
+      void client.invalidateQueries({ queryKey: ["overview", profileId] });
+    },
     onError: error => setNotice(error.message),
   });
 

@@ -464,15 +464,17 @@ class Scheduler:
             completed_at=datetime.now(timezone.utc),  # noqa: UP017
         )
         db.add(run)
-        db.add(
-            AuditEvent(
-                admin_id=self._admin_id(db),
-                profile_id=profile.id,
-                category=f"automation_{action}",
-                result=status,
-                safe_detail=detail,
+        admin_id = self._admin_id(db)
+        if admin_id is not None:
+            db.add(
+                AuditEvent(
+                    admin_id=admin_id,
+                    profile_id=profile.id,
+                    category=f"automation_{action}",
+                    result=status,
+                    safe_detail=detail,
+                )
             )
-        )
         db.flush()
         return run
 
@@ -518,6 +520,9 @@ class Scheduler:
                 minecraft_version=profile.minecraft_version,
                 application_version=__version__,
                 trigger=trigger,
+                compression=profile.backup_compression,
+                exclude_caches=profile.backup_exclude_caches,
+                deduplicate=profile.backup_deduplicate,
             )
             mirror_note: str | None = None
             if profile.backup_redundancy_enabled:
@@ -569,5 +574,5 @@ class Scheduler:
         return record
 
     @staticmethod
-    def _admin_id(db: Session) -> str:
-        return db.scalars(select(Administrator.id)).first() or "system"
+    def _admin_id(db: Session) -> str | None:
+        return db.scalars(select(Administrator.id)).first()

@@ -93,7 +93,7 @@ def test_empty_database_upgrades_to_head(tmp_path: Path) -> None:
         "discord_command_audits",
         "alembic_version",
     }
-    assert current_revision(database) == "0020"
+    assert current_revision(database) == "0021"
     assert "paper_build" in column_names(database, "profiles")
 
 
@@ -105,7 +105,7 @@ def test_current_0015_database_upgrades_milestone12_tables(tmp_path: Path) -> No
     config_path, migrations_path = migration_paths()
     upgrade_database(database, config_path, migrations_path)
 
-    assert current_revision(database) == "0020"
+    assert current_revision(database) == "0021"
     assert "paper_build" in column_names(database, "profiles")
     assert {
         "password_recovery_tokens",
@@ -214,7 +214,7 @@ def test_unversioned_initial_schema_is_stamped_then_upgraded(tmp_path: Path) -> 
     assert ("profile_id",) in schedule_unique_columns(database)
     assert "backups" in table_names(database)
     assert "metric_samples" in table_names(database)
-    assert current_revision(database) == "0020"
+    assert current_revision(database) == "0021"
     assert "paper_build" in column_names(database, "profiles")
 
 
@@ -252,8 +252,30 @@ def test_unversioned_current_schema_is_stamped_at_head(tmp_path: Path) -> None:
     assert ("profile_id",) in schedule_unique_columns(database)
     assert "backups" in table_names(database)
     assert "metric_samples" in table_names(database)
-    assert current_revision(database) == "0020"
+    assert current_revision(database) == "0021"
     assert "paper_build" in column_names(database, "profiles")
+
+
+def test_runtime_and_backup_options_migration_adds_profile_columns(tmp_path: Path) -> None:
+    database = tmp_path / "blockstead.db"
+    config = config_for(database)
+    command.upgrade(config, "0020")
+
+    config_path, migrations_path = migration_paths()
+    upgrade_database(database, config_path, migrations_path)
+
+    assert current_revision(database) == "0021"
+    assert {
+        "jvm_min_memory_mb",
+        "jvm_max_memory_mb",
+        "jvm_gc_preset",
+        "java_executable",
+        "auto_restart_on_crash",
+        "auto_restart_max_retries",
+        "backup_compression",
+        "backup_exclude_caches",
+        "backup_deduplicate",
+    }.issubset(column_names(database, "profiles"))
 
 
 def test_unknown_unversioned_schema_is_rejected(tmp_path: Path) -> None:

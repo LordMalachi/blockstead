@@ -16,10 +16,18 @@ class FakeSocket {
 
   close() { this.closed = true; }
 
-  deliver(...events: LogEvent[]) {
-    act(() => {
+  async deliver(...events: LogEvent[]) {
+    await act(async () => {
       this.onopen?.();
       for (const event of events) this.onmessage?.({ data: JSON.stringify(event) });
+      await Promise.resolve();
+    });
+  }
+
+  deliverReplay(events: LogEvent[]) {
+    act(() => {
+      this.onopen?.();
+      this.onmessage?.({ data: JSON.stringify({ type: "replay", events }) });
     });
   }
 
@@ -56,17 +64,17 @@ test("the stream's replay replaces the snapshot instead of repeating it", async 
   const { result } = renderHook(() => useLiveLogs());
   await waitFor(() => expect(result.current).toHaveLength(2));
 
-  FakeSocket.instances[0].deliver(line(1), line(2), line(3));
+  await FakeSocket.instances[0].deliver(line(1), line(2), line(3));
 
   expect(result.current.map(entry => entry.sequence)).toEqual([1, 2, 3]);
 });
 
-test("a dropped stream reconnects and shows the fresh replay", () => {
+test("a dropped stream reconnects and shows the fresh replay", async () => {
   serveSnapshot([]);
   vi.useFakeTimers();
   const { result } = renderHook(() => useLiveLogs());
   const first = FakeSocket.instances[0];
-  first.deliver(line(1), line(2));
+  await first.deliver(line(1), line(2));
 
   first.drop();
   expect(FakeSocket.instances).toHaveLength(1);
@@ -74,7 +82,7 @@ test("a dropped stream reconnects and shows the fresh replay", () => {
   expect(FakeSocket.instances).toHaveLength(2);
 
   // A restarted Blockstead numbers its buffer from 1 again.
-  FakeSocket.instances[1].deliver(line(1), line(2), line(3));
+  await FakeSocket.instances[1].deliver(line(1), line(2), line(3));
   expect(result.current.map(entry => entry.sequence)).toEqual([1, 2, 3]);
 });
 
@@ -89,4 +97,13 @@ test("it stops reconnecting once the session ends or the page closes", () => {
 
   unmount();
   expect(FakeSocket.instances[0].closed).toBe(true);
+});
+
+test("handles batched replay frames in a single update", async () => {
+  serveSnapshot([line(9)]);
+  const { result } = renderHook(() => useLiveLogs());
+  await waitFor(() => expect(result.current).toHaveLength(1));
+
+  FakeSocket.instances[0].deliverReplay([line(10), line(11), line(12)]);
+  expect(result.current.map(entry => entry.sequence)).toEqual([10, 11, 12]);
 });

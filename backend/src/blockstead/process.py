@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import signal
 import sys
@@ -111,8 +112,14 @@ class ProcessManager:
         self._lock = asyncio.Lock()
         self._logs: deque[LogEvent] = deque(maxlen=log_limit)
         self._subscribers: set[asyncio.Queue[LogEvent]] = set()
+        self._state_listeners: list[Callable[[ProcessState, ProcessState, str], None]] = []
         self._sequence = 0
         self._owner: str | None = None
+
+    def add_state_listener(
+        self, listener: Callable[[ProcessState, ProcessState, str], None]
+    ) -> None:
+        self._state_listeners.append(listener)
 
     def snapshot(self) -> dict[str, object]:
         alive = self._process is not None and self._process.returncode is None
@@ -131,8 +138,14 @@ class ProcessManager:
     def transition(self, target: ProcessState, reason: str) -> None:
         if target not in TRANSITIONS[self.state]:
             raise InvalidTransition(f"Invalid process transition {self.state} -> {target}")
+        previous = self.state
         self.state, self.reason = target, reason
         self.state_changed_at = datetime.now(timezone.utc)  # noqa: UP017
+        for listener in tuple(self._state_listeners):
+            try:
+                listener(previous, target, reason)
+            except Exception:
+                logging.getLogger(__name__).exception("State listener raised unexpectedly")
 
     async def start(
         self,
@@ -329,6 +342,21 @@ class ProcessManager:
                 await process.wait()
             if self.state == ProcessState.STOPPING:
                 self.transition(ProcessState.STOPPED, "Force stopped after graceful timeout")
+
+    async def subscribe_batched(
+        self,
+        send_replay: Callable[[list[LogEvent]], Awaitable[None]],
+        send_event: Callable[[LogEvent], Awaitable[None]],
+    ) -> None:
+        queue: asyncio.Queue[LogEvent] = asyncio.Queue(maxsize=100)
+        self._subscribers.add(queue)
+        backlog = list(self._logs)
+        try:
+            await send_replay(backlog)
+            while True:
+                await send_event(await queue.get())
+        finally:
+            self._subscribers.discard(queue)
 
     async def subscribe(
         self, callback: Callable[[LogEvent], Awaitable[None]], *, replay: bool = False

@@ -441,6 +441,9 @@ def test_backup_policy_roundtrip_applies_retention(owned_client: TestClient) -> 
         "max_total_mb": None,
         "redundancy_enabled": False,
         "destinations": [],
+        "compression": "fast",
+        "exclude_caches": False,
+        "deduplicate": False,
         "storage_path": None,
     }
 
@@ -591,3 +594,42 @@ def test_backup_destination_resilience_check_leaves_no_probe_file(
         f"/api/v1/profiles/{profile_id}/world-care", headers=auth
     ).json()
     assert world_care["backup_destinations"][0]["last_check"]["state"] == "available"
+
+
+def test_backup_policy_dedup_snapshot_and_portable_download(
+    owned_client: TestClient,
+) -> None:
+    auth = owned_auth(owned_client)
+    profile_id, _ = import_writable_copy(owned_client, auth)
+
+    policy = owned_client.put(
+        f"/api/v1/profiles/{profile_id}/backup-policy",
+        headers=auth,
+        json={
+            "keep_count": 5,
+            "keep_days": None,
+            "max_total_mb": None,
+            "redundancy_enabled": False,
+            "destinations": [],
+            "compression": "balanced",
+            "exclude_caches": True,
+            "deduplicate": True,
+        },
+    )
+    assert policy.status_code == 200, policy.text
+    assert policy.json()["compression"] == "balanced"
+    assert policy.json()["exclude_caches"] is True
+    assert policy.json()["deduplicate"] is True
+
+    created = owned_client.post(f"/api/v1/profiles/{profile_id}/backups", headers=auth)
+    assert created.status_code == 201, created.text
+    backup = created.json()
+    assert backup["file_name"].endswith(".manifest.json")
+
+    downloaded = owned_client.get(
+        f"/api/v1/profiles/{profile_id}/backups/{backup['id']}/download",
+        headers=auth,
+    )
+    assert downloaded.status_code == 200
+    assert downloaded.headers["content-type"].startswith("application/gzip")
+    assert len(downloaded.content) > 0

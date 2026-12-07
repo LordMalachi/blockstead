@@ -44,7 +44,15 @@ export function SavedSetupsPanel({ profiles }: { profiles: Profile[] }) {
   });
   const activate = useMutation({
     mutationFn: () => api<unknown>(`/saved-setups/${switchReview?.setup_id}/switch`, { method: "POST", body: JSON.stringify({ target_profile_id: switchReview?.target_profile_id, review_id: switchReview?.review_id, backup_id: switchReview?.current_backup_id, confirm: true }) }),
-    onSuccess: async () => { setSwitchReview(null); setNotice("Saved setup activated. The server state is updating now."); await client.invalidateQueries(); },
+    onSuccess: async () => {
+      setSwitchReview(null);
+      setNotice("Saved setup activated. The server state is updating now.");
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["saved-setups"] }),
+        client.invalidateQueries({ queryKey: ["state"] }),
+        client.invalidateQueries({ queryKey: ["profiles"] }),
+      ]);
+    },
     onError: error => setNotice(error.message),
   });
 
