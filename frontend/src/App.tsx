@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { api, getCsrf, setOnAuthExpired, type AppRole, type Session } from "./api/client";
 import { OverviewSkeleton, PageSkeleton } from "./components/Skeleton";
 import { AuthPage } from "./features/auth/AuthPage";
@@ -47,19 +48,63 @@ function OwnerRoute({ children }: { children: ReactNode }) {
   return useRole() === "owner" ? children : <Navigate to="/servers" replace />;
 }
 export default function App() {
+  const client = useQueryClient();
   const [view, setView] = useState<View>("loading");
-  const [role, setRole] = useState<AppRole>("owner");
-  useEffect(() => { api<{ needs_setup: boolean }>("/setup/status").then(result => { if (result.needs_setup) setView("setup"); else if (getCsrf()) api<Session>("/auth/me").then(session => { setRole(session.role ?? "owner"); setView("dashboard"); }).catch(() => setView("login")); else setView("login"); }).catch(() => setView("login")); }, []);
-  // A session that expires mid-use must return the owner to sign-in; otherwise the
-  // dashboard keeps polling into 401s while showing frozen stats as if they were live.
+  const [role, setRole] = useState<AppRole>("viewer");
   useEffect(() => {
-    setOnAuthExpired(() => setView(current => current === "dashboard" ? "login" : current));
-    return () => setOnAuthExpired(null);
+    api<{ needs_setup: boolean }>("/setup/status")
+      .then(result => {
+        if (result.needs_setup) {
+          setView("setup");
+        } else if (getCsrf()) {
+          api<Session>("/auth/me")
+            .then(session => {
+              setRole(session.role ?? "owner");
+              setView("dashboard");
+            })
+            .catch(() => setView("login"));
+        } else {
+          setView("login");
+        }
+      })
+      .catch(() => setView("login"));
   }, []);
+  // A session that expires mid-use must return the user to sign-in and clear
+  // cached data so a subsequent viewer login never inherits cached owner state.
+  useEffect(() => {
+    setOnAuthExpired(() => {
+      client.clear();
+      setRole("viewer");
+      setView(current => (current === "dashboard" ? "login" : current));
+    });
+    return () => setOnAuthExpired(null);
+  }, [client]);
   if (view === "loading") return <main className="loading"><p>Opening Blockstead…</p></main>;
-  if (view === "setup" || view === "login") return <AuthPage setup={view === "setup"} onSuccess={session => { if (session?.role) setRole(session.role); else void api<Session>("/auth/me").then(current => setRole(current.role ?? "owner")); setView("dashboard"); }} />;
+  if (view === "setup" || view === "login") {
+    return (
+      <AuthPage
+        setup={view === "setup"}
+        onSuccess={session => {
+          if (session?.role) {
+            setRole(session.role);
+            setView("dashboard");
+            return;
+          }
+          void api<Session>("/auth/me")
+            .then(current => {
+              setRole(current.role ?? "owner");
+              setView("dashboard");
+            })
+            .catch(() => {
+              setRole("viewer");
+              setView("login");
+            });
+        }}
+      />
+    );
+  }
   return <WalkthroughProvider><Routes>
-    <Route element={<AppShell role={role} onLogout={() => { setRole("owner"); setView("login"); }} />}>
+    <Route element={<AppShell role={role} onLogout={() => { client.clear(); setRole("viewer"); setView("login"); }} />}>
       <Route index element={<Navigate to="/servers" replace />} />
       <Route path="servers" element={<ServersPage />} />
       <Route path="servers/:profileId" element={<ServerLayout />}>

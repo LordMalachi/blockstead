@@ -122,14 +122,30 @@ class AppContext:
     crash_restart_attempts: dict[str, list[float]] = field(default_factory=dict)
     crash_loop_halted: set[str] = field(default_factory=set)
     crash_watchdog_task: asyncio.Task[None] | None = None
+    crash_watchdog_profile_id: str | None = None
 
     def cancel_crash_restart(
         self, profile_id: str | None = None, *, reset_attempts: bool = True
     ) -> None:
         task = self.crash_watchdog_task
-        if task is not None and not task.done():
-            task.cancel()
-        self.crash_watchdog_task = None
+        if task is not None and (
+            profile_id is None or self.crash_watchdog_profile_id == profile_id
+        ):
+            if not task.done():
+                try:
+                    running_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    running_loop = None
+                task_loop = task.get_loop()
+                if running_loop is task_loop:
+                    task.cancel()
+                else:
+                    try:
+                        task_loop.call_soon_threadsafe(task.cancel)
+                    except RuntimeError:
+                        pass
+            self.crash_watchdog_task = None
+            self.crash_watchdog_profile_id = None
         if profile_id is not None:
             self.crash_loop_halted.discard(profile_id)
             if reset_attempts:

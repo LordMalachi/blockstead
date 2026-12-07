@@ -84,11 +84,18 @@ def _write(extension_directory: Path, registry: OriginRegistry) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(staging, target)
-        descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        if os.name == "posix":
+            try:
+                descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            except OSError:
+                descriptor = -1
+            if descriptor >= 0:
+                try:
+                    os.fsync(descriptor)
+                except OSError:
+                    pass
+                finally:
+                    os.close(descriptor)
     except OSError as exc:
         raise OriginRegistryError("Blockstead could not save extension origins.") from exc
     finally:
@@ -103,6 +110,15 @@ def load_origin_map(extension_directory: Path) -> dict[str, ExtensionOrigin]:
     registry = _read(extension_directory)
     origins: dict[str, ExtensionOrigin] = {}
     for record in registry.records:
+        if (
+            not record.file_name
+            or "/" in record.file_name
+            or "\\" in record.file_name
+            or ":" in record.file_name
+            or "\x00" in record.file_name
+            or ".." in record.file_name
+        ):
+            continue
         path = extension_directory / record.file_name
         if not path.is_file() or path.is_symlink():
             disabled = extension_directory.parent / f"{extension_directory.name}-disabled"

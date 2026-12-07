@@ -273,7 +273,7 @@ def _is_protected_world_root(root: CategoryRoot, path: str) -> bool:
     """
     if root.allowed_top_level is None:
         return False
-    parts = PurePosixPath(path).parts
+    parts = [part for part in PurePosixPath(path.replace("\\", "/")).parts if part not in {"", "."}]
     return len(parts) == 1 and parts[0] in root.allowed_top_level
 
 
@@ -492,10 +492,17 @@ def rename_file(
         or new_name in {".", ".."}
         or "/" in new_name
         or "\\" in new_name
+        or ":" in new_name
         or "\x00" in new_name
         or new_name.startswith(".")
     ):
         raise FilePathError("That new name is not usable.")
+    if (
+        root.excluded_top_level is not None
+        and target.parent == root.base.resolve()
+        and new_name in root.excluded_top_level
+    ):
+        raise FilePathError("That name belongs to a separate managed category.")
     destination = target.with_name(new_name)
     if destination.exists() or destination.is_symlink():
         raise FilePathError("An item with that name already exists.")
@@ -600,9 +607,19 @@ def extract_archive_into(
     data_dir: Path | None = None,
     profile_id: str | None = None,
 ) -> ArchiveExtractResult:
+    _require_writable(category)
+    root = _root(server_directory, distribution, category, data_dir=data_dir, profile_id=profile_id)
     destination = resolve_extract_destination(
         server_directory, distribution, category, path, data_dir=data_dir, profile_id=profile_id
     )
-    staging = extract_zip_safely(archive_path, destination)
+    staging = extract_zip_safely(
+        archive_path,
+        destination,
+        excluded_top_level=(
+            frozenset()
+            if (path or root.excluded_top_level is None)
+            else root.excluded_top_level
+        ),
+    )
     promoted, preserved = promote_extracted(staging, destination, now)
     return ArchiveExtractResult(promoted=promoted, preserved=preserved)

@@ -275,3 +275,35 @@ async def test_fetch_mrpack_caps_streamed_bytes(monkeypatch: pytest.MonkeyPatch)
     catalog = httpx.AsyncClient(transport=httpx.MockTransport(catalog_handler))
     with pytest.raises(ModpackError, match="larger"):
         await fetch_mrpack(catalog, "pack-proj", None)
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    ["D:/evil.txt", "C:../evil.txt", "file.txt:stream", "eula.txt", "EULA.TXT"],
+)
+def test_parse_mrpack_rejects_drive_letters_and_eula(bad_path: str) -> None:
+    pack = build_mrpack(
+        files=[
+            {
+                "path": bad_path,
+                "downloads": ["https://cdn.modrinth.com/data/x/mod.jar"],
+                "hashes": {"sha512": "a" * 128},
+            }
+        ],
+    )
+    with pytest.raises(ModpackError):
+        parse_mrpack(pack)
+
+
+def test_parse_mrpack_rejects_empty_checksum() -> None:
+    pack = build_mrpack(
+        files=[
+            {
+                "path": "mods/mod.jar",
+                "downloads": ["https://cdn.modrinth.com/data/x/mod.jar"],
+                "hashes": {"sha512": ""},
+            }
+        ],
+    )
+    with pytest.raises(ModpackError, match="no checksum"):
+        parse_mrpack(pack)

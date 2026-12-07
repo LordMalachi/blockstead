@@ -26,7 +26,7 @@ from ..security import (
     hash_password,
     require_mutation_security,
     require_role,
-    verify_password,
+    verify_password_constant_time,
 )
 
 log = logging.getLogger("blockstead.api")
@@ -84,18 +84,23 @@ def register(ctx: AppContext) -> APIRouter:
         if request.headers.get("origin") not in ctx.config.origins:
             raise HTTPException(403, "This request came from an untrusted page.")
         client_host = request.client.host if request.client else "unknown"
-        key = f"{client_host}:{payload.username.casefold()}"
         admin = db.scalar(
             select(Administrator).where(
                 func.lower(Administrator.username) == payload.username.lower()
             )
         )
+        password_epoch = (
+            digest(admin.password_hash)[:12]
+            if admin is not None and not admin.disabled
+            else "none"
+        )
+        key = f"{client_host}:{payload.username.casefold()}:{password_epoch}"
+        ctx.limiter.check(key)
         try:
-            password_valid = (
-                admin is not None
-                and not admin.disabled
-                and verify_password(admin.password_hash, payload.password)
+            stored_hash = (
+                admin.password_hash if admin is not None and not admin.disabled else None
             )
+            password_valid = verify_password_constant_time(stored_hash, payload.password)
         except PasswordHashError as exc:
             log.error("The stored administrator password hash could not be verified")
             raise HTTPException(

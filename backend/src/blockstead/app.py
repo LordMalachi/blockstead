@@ -1700,8 +1700,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def start_profile(profile: Profile, mode: str = "normal") -> str:
         arguments, cwd, label = launch_spec(profile, mode)
-        await manager.start(arguments, cwd=cwd, label=label, owner=profile.id)
+        previous_profile_id = app.state.active_profile_id
         app.state.active_profile_id = profile.id
+        try:
+            await manager.start(arguments, cwd=cwd, label=label, owner=profile.id)
+        except Exception:
+            if manager.snapshot()["state"] != ProcessState.CRASHED:
+                app.state.active_profile_id = previous_profile_id
+            raise
         return label
 
     async def scheduled_start(profile: Profile) -> None:
@@ -1710,6 +1716,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise InvalidTransition(
                     "Blockstead is being updated. The server can start when it finishes."
                 )
+            ctx.cancel_crash_restart(profile.id)
             await start_profile(profile)
 
     async def begin_critical_update_operation(kind: str) -> str:
@@ -2118,6 +2125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def viewer_path_allowed(path: str) -> bool:
         if path in {
             "/api/v1/auth/me",
+            "/api/v1/auth/logout",
             "/api/v1/auth/password",
             "/api/v1/profiles",
             "/api/v1/server/state",
@@ -2451,6 +2459,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.app_context = ctx
 
+    background_crash_tasks: set[asyncio.Task[None]] = set()
+
     async def run_crash_auto_restart(
         profile_id: str, attempt_number: int, max_retries: int, delay: float
     ) -> None:
@@ -2463,7 +2473,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     or profile_id in ctx.crash_loop_halted
                 ):
                     return
-                if manager.snapshot()["state"] != ProcessState.CRASHED:
+                if (
+                    manager.snapshot()["state"] != ProcessState.CRASHED
+                    or app.state.active_profile_id != profile_id
+                ):
                     return
                 with factory() as db:
                     profile = db.get(Profile, profile_id)
@@ -2579,6 +2592,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         prior = ctx.crash_watchdog_task
         if prior is not None and not prior.done():
             prior.cancel()
+        ctx.crash_watchdog_profile_id = profile_id
         ctx.crash_watchdog_task = asyncio.create_task(
             run_crash_auto_restart(profile_id, attempt_number, max_retries, delay)
         )
@@ -2601,7 +2615,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except RuntimeError:
                 return
             pid = active_profile if isinstance(active_profile, str) else None
-            loop.create_task(handle_server_crash(pid, reason))
+            task = loop.create_task(handle_server_crash(pid, reason))
+            background_crash_tasks.add(task)
+            task.add_done_callback(background_crash_tasks.discard)
 
     manager.add_state_listener(on_process_state_change)
 

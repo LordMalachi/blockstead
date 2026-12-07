@@ -4,10 +4,10 @@ import {
   getProfileRuntime,
   type ProfileRuntimeSettings,
   type ProfileRuntimeUpdate,
-  type Session,
   updateProfileRuntime,
 } from "../../api/client";
 import { Button } from "../../components/Button";
+import { useRole } from "../shell/role";
 
 interface RuntimeDraft {
   minMemory: string;
@@ -61,7 +61,7 @@ export function RuntimeSettingsCard({
   const current = runtimeQuery.data;
   const form = draft ?? (current ? draftFrom(current) : null);
   const dirty = Boolean(current && form && JSON.stringify(form) !== JSON.stringify(draftFrom(current)));
-  const isViewer = cache.getQueryData<Session>(["session"])?.role === "viewer";
+  const isViewer = useRole() === "viewer";
 
   const save = useMutation({
     mutationFn: (payload: ProfileRuntimeUpdate) => updateProfileRuntime(profileId, payload),

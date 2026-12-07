@@ -36,6 +36,15 @@ def enforce_retention(
     ):
         return []
 
+    in_progress = db.scalar(
+        select(BackupRecord.id).where(
+            BackupRecord.profile_id == profile.id,
+            BackupRecord.status == "in_progress",
+        )
+    )
+    if in_progress is not None:
+        return []
+
     now = now or datetime.now(timezone.utc)  # noqa: UP017
     records = db.scalars(
         select(BackupRecord).where(

@@ -27,11 +27,16 @@ def test_login_limiter_rejects_only_an_additional_failed_attempt() -> None:
     limiter.fail("owner")
     limiter.fail("owner")
 
+    with pytest.raises(HTTPException) as check_limited:
+        limiter.check("owner")
+    assert check_limited.value.status_code == 429
+
     with pytest.raises(HTTPException) as limited:
         limiter.fail("owner")
 
     assert limited.value.status_code == 429
     limiter.clear("owner")
+    limiter.check("owner")
     limiter.fail("owner")
 
 

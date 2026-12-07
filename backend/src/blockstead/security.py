@@ -17,6 +17,16 @@ SESSION_COOKIE = "blockstead_session"
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 256
 _hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
+_dummy_hash_lock = Lock()
+_dummy_password_hash: str | None = None
+
+
+def _get_dummy_hash() -> str:
+    global _dummy_password_hash
+    with _dummy_hash_lock:
+        if _dummy_password_hash is None:
+            _dummy_password_hash = _hasher.hash("blockstead-dummy-timing-equalizer")
+        return _dummy_password_hash
 
 
 class PasswordHashError(RuntimeError):
@@ -38,6 +48,17 @@ def verify_password(encoded: str, password: str) -> bool:
         return False
     except (InvalidHashError, VerificationError) as exc:
         raise PasswordHashError("The stored password hash is invalid.") from exc
+
+
+def verify_password_constant_time(encoded: str | None, password: str) -> bool:
+    """Verify against stored hash or a dummy hash so unknown usernames don't skip Argon2 work."""
+    if encoded is None:
+        try:
+            _hasher.verify(_get_dummy_hash(), password)
+        except VerifyMismatchError:
+            pass
+        return False
+    return verify_password(encoded, password)
 
 
 def create_session(db: Session, admin: Administrator, hours: int) -> tuple[str, str]:
@@ -73,6 +94,17 @@ class LoginLimiter:
                 events.popleft()
             if not events:
                 self._events.pop(key, None)
+
+    def check(self, key: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            events = self._events.get(key)
+            if events is not None and len(events) >= self.attempts:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many login attempts. Try again in a few minutes.",
+                )
 
     def fail(self, key: str) -> None:
         now = time.monotonic()

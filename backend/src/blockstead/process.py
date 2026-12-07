@@ -163,10 +163,10 @@ class ProcessManager:
                 ProcessState.DEGRADED,
             }:
                 raise InvalidTransition("The server is already starting or running.")
-            self.transition(ProcessState.STARTING, "Waiting for readiness")
             self.exit_code = None
             self._force_requested = False
             self._owner = owner
+            self.transition(ProcessState.STARTING, "Waiting for readiness")
             try:
                 if arguments is None:
                     if self.fake_script is None:

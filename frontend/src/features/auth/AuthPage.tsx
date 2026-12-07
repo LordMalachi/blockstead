@@ -14,7 +14,7 @@ export function AuthPage({ setup, onSuccess }: { setup: boolean; onSuccess: (ses
     try {
       const session = await api<Session>(setup ? "/setup/admin" : "/auth/login", { method: "POST", body: JSON.stringify({ username, password }) });
       if (session.csrf_token) setCsrf(session.csrf_token);
-      onSuccess();
+      onSuccess(session);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to continue."); }
     finally { setBusy(false); }
   }

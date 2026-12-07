@@ -36,6 +36,35 @@ class RestoreError(RuntimeError):
     """A restore was refused or failed; messages are safe to show to an owner."""
 
 
+def _store_blob_single_pass(source_file: Path, blobs_root: Path) -> tuple[str, int]:
+    """Stream ``source_file`` into a temp file while hashing, then place in ``blobs_root``."""
+    blobs_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp_name = tempfile.mkstemp(prefix=".blob-", suffix=".partial", dir=blobs_root)
+    temporary = Path(tmp_name)
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as sink, source_file.open("rb") as src:
+            while chunk := src.read(1024 * 1024):
+                digest.update(chunk)
+                sink.write(chunk)
+                size += len(chunk)
+            sink.flush()
+            os.fsync(sink.fileno())
+        file_sha = digest.hexdigest()
+        dest_file = blobs_root / file_sha[:2] / file_sha
+        if dest_file.is_file():
+            temporary.unlink(missing_ok=True)
+        else:
+            dest_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            restrict_to_owner(temporary)
+            os.replace(temporary, dest_file)
+        return file_sha, size
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def _copy_blob_atomic(source_file: Path, dest_file: Path) -> None:
     dest_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = dest_file.with_name(f".{dest_file.name}.partial")
@@ -322,11 +351,7 @@ def _create_dedup_snapshot(
                 if not candidate.is_file():
                     continue
                 rel_posix = PurePosixPath(*rel_parts).as_posix()
-                file_sha = _sha256_of(candidate)
-                file_size = candidate.stat().st_size
-                blob_path = blobs_root / file_sha[:2] / file_sha
-                if not blob_path.is_file():
-                    _copy_blob_atomic(candidate, blob_path)
+                file_sha, file_size = _store_blob_single_pass(candidate, blobs_root)
                 total_size += file_size
                 hash_tuples.append((rel_posix, file_sha, file_size))
                 file_entries.append({"path": rel_posix, "sha256": file_sha, "size": file_size})
@@ -523,10 +548,14 @@ def _load_manifest(manifest_path: Path) -> dict[str, object]:
 
 
 def _safe_snapshot_path(raw: object, allowed_roots: frozenset[str]) -> str:
-    if not isinstance(raw, str) or not raw:
+    if not isinstance(raw, str) or not raw or "\\" in raw or "\x00" in raw or ":" in raw:
         raise RestoreError("This backup's manifest contains an invalid file path.")
     path = PurePosixPath(raw)
-    if path.is_absolute() or any(part in {"..", ""} for part in path.parts):
+    if (
+        path.is_absolute()
+        or not path.parts
+        or any(part in {"..", ""} for part in path.parts)
+    ):
         raise RestoreError("This backup contains an unsafe file path and will not be restored.")
     if path.parts[0] not in allowed_roots:
         raise RestoreError(
@@ -654,8 +683,14 @@ def _validated_members(
 ) -> list[tarfile.TarInfo]:
     members = []
     for member in archive:
+        if "\\" in member.name or "\x00" in member.name or ":" in member.name:
+            raise RestoreError("This backup contains an unsafe file path and will not be restored.")
         name = PurePosixPath(member.name)
-        if name.is_absolute() or any(part in {"..", ""} for part in name.parts):
+        if (
+            name.is_absolute()
+            or not name.parts
+            or any(part in {"..", ""} for part in name.parts)
+        ):
             raise RestoreError("This backup contains an unsafe file path and will not be restored.")
         if not member.isfile() and not member.isdir():
             raise RestoreError(
@@ -698,11 +733,19 @@ def _materialize_dedup_snapshot(
     files: list[tuple[str, str, int]],
     staging: Path,
 ) -> int:
+    staging_resolved = staging.resolve(strict=False)
     for rel_dir in directories:
-        (staging / rel_dir).mkdir(parents=True, exist_ok=True)
+        dir_target = staging / rel_dir
+        if staging_resolved not in dir_target.resolve(strict=False).parents:
+            raise RestoreError(
+                "This backup contains an unsafe directory path and will not be restored."
+            )
+        dir_target.mkdir(parents=True, exist_ok=True)
     staged_bytes = 0
     for rel_path, sha, size in files:
         target = staging / rel_path
+        if staging_resolved not in target.resolve(strict=False).parents:
+            raise RestoreError("This backup contains an unsafe file path and will not be restored.")
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(backup_dir / _BLOBS_DIR / sha[:2] / sha, target)
         staged_bytes += size

@@ -117,19 +117,27 @@ export function OverviewPage() {
   });
 
   async function copyAddress() {
-    if (!data?.join.address) return;
-    await navigator.clipboard.writeText(data.join.address);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    if (!data?.join.address || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(data.join.address);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard API can be unavailable on non-HTTPS LAN origins.
+    }
   }
 
   async function copyInvite() {
-    if (!data?.join.address) return;
+    if (!data?.join.address || !navigator.clipboard) return;
     const versionPart = scope.profile.minecraft_version ? ` ${scope.profile.minecraft_version}` : "";
     const message = `Join ${scope.profile.name} (${serverSoftwareLabel(scope.profile)}${versionPart}) at ${data.join.address}`;
-    await navigator.clipboard.writeText(message);
-    setInviteCopied(true);
-    window.setTimeout(() => setInviteCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(message);
+      setInviteCopied(true);
+      window.setTimeout(() => setInviteCopied(false), 1800);
+    } catch {
+      // Clipboard API can be unavailable on non-HTTPS LAN origins.
+    }
   }
 
   if (!data) return <OverviewSkeleton error={overview.error} />;
@@ -300,7 +308,7 @@ export function OverviewPage() {
             <small className="muted-note">Source: {data.performance.source}. Sampled every {data.performance.sampling_period_seconds} seconds; last response {sampledTime(data.performance.sampled_at)}. {data.performance.detail}</small>
           </>
           : <div className="warning performance-unavailable"><strong>Tick evidence is not available yet</strong><span>{data.performance.detail}</span></div>}
-      {data.capabilities.tps && <div className="performance-capture">
+      {owner && data.capabilities.tps && <div className="performance-capture">
         <div>
           <strong>Capture a bounded Spark profile</strong>
           <p>Runs only while this Paper server is live, stops automatically, and keeps the owner’s raw transcript local until you download it. No viewer link is requested or uploaded.</p>

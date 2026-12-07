@@ -93,3 +93,19 @@ def test_password_recovery_reports_a_damaged_database_safely(tmp_path: Path) -> 
     assert "could not be updated" in message
     assert "sudo blockstead doctor" in message
     assert "not a database" not in message
+
+
+def test_password_recovery_ignores_viewer_accounts(tmp_path: Path) -> None:
+    database, _ = recovery_database(tmp_path)
+    factory = create_session_factory(database)
+    with factory.begin() as db:
+        db.add(
+            Administrator(
+                username="helper",
+                password_hash=hash_password("helper password long enough"),
+                role="viewer",
+            )
+        )
+
+    username = reset_administrator_password(database, "brand new owner password")
+    assert username == "owner"

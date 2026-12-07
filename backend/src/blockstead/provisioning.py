@@ -527,6 +527,25 @@ async def download_verified_file(
     except ValueError as exc:
         raise ProvisionError("The download used an unsupported checksum algorithm.") from exc
     recorded = hashlib.sha256()
+    if (
+        not file_name
+        or "/" in file_name
+        or "\\" in file_name
+        or ":" in file_name
+        or "\x00" in file_name
+        or file_name in {".", ".."}
+    ):
+        raise ProvisionError("The downloaded filename is not safe.")
+    if published is not None:
+        expected_len = published.digest_size * 2
+        if (
+            not isinstance(checksum, str)
+            or len(checksum) != expected_len
+            or not all(ch in "0123456789abcdefABCDEF" for ch in checksum)
+        ):
+            raise ProvisionError(
+                "The download did not include a valid published checksum."
+            )
     received = 0
 
     def discard_staging() -> None:
@@ -560,10 +579,8 @@ async def download_verified_file(
     except ProvisionError:
         discard_staging()
         raise
-    if (
-        published is not None
-        and checksum
-        and published.hexdigest().casefold() != checksum.casefold()
+    if published is not None and (
+        not checksum or published.hexdigest().casefold() != checksum.casefold()
     ):
         discard_staging()
         raise ProvisionError(

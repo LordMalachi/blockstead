@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { vi } from "vitest";
 import { UpdateNotice } from "./UpdateNotice";
+import { RoleContext } from "./role";
 import type { UpdateStatus } from "../../api/client";
 
 const current: UpdateStatus = {
@@ -199,6 +200,40 @@ test("dismissing the announcement tells the server it was seen", async () => {
     expect(calls.some(call => call.url.endsWith("/updates/acknowledge") && call.method === "POST")).toBe(true);
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  client.clear();
+  vi.unstubAllGlobals();
+});
+
+test("viewers dismiss update announcements locally without posting to owner endpoint", async () => {
+  const status = {
+    ...current,
+    announcement: {
+      version: "0.1.0",
+      label: "0.1.0 (bbbbbbb)",
+      commit: "b".repeat(40),
+      short_commit: "bbbbbbb",
+      previous_commit: "a".repeat(40),
+      summary: null,
+    },
+  };
+  const calls: Array<{ url: string; method: string }> = [];
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+    calls.push({ url, method: init?.method ?? "GET" });
+    return Promise.resolve(new Response(
+      JSON.stringify(status), { status: 200, headers: { "Content-Type": "application/json" } },
+    ));
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  render(
+    <RoleContext.Provider value="viewer">
+      <QueryClientProvider client={client}><UpdateNotice /></QueryClientProvider>
+    </RoleContext.Provider>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(calls.some(call => call.url.endsWith("/updates/acknowledge"))).toBe(false);
 
   client.clear();
   vi.unstubAllGlobals();

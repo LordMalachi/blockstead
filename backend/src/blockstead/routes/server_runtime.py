@@ -530,7 +530,7 @@ def register(ctx: AppContext) -> APIRouter:
         db.commit()
         return {**ctx.manager.snapshot(), "profile_id": None}
 
-    def session_is_valid(token: str) -> bool:
+    def session_is_valid(token: str, *, required_role: str | None = None) -> bool:
         with ctx.factory() as db:
             session = db.scalar(
                 select(LoginSession).where(LoginSession.token_hash == digest(token))
@@ -542,26 +542,39 @@ def register(ctx: AppContext) -> APIRouter:
                 db.delete(session)
                 db.commit()
                 return False
-            return db.get(Administrator, session.admin_id) is not None
+            admin = db.get(Administrator, session.admin_id)
+            if admin is None or admin.disabled:
+                return False
+            if required_role == "owner" and admin.role != "owner":
+                return False
+            return True
 
-    async def authenticate_websocket(websocket: WebSocket) -> str | None:
+    async def authenticate_websocket(
+        websocket: WebSocket, *, required_role: str | None = None
+    ) -> str | None:
         origin = websocket.headers.get("origin")
         token = websocket.cookies.get(SESSION_COOKIE)
-        if origin not in ctx.config.origins or not token or not session_is_valid(token):
+        if (
+            origin not in ctx.config.origins
+            or not token
+            or not await asyncio.to_thread(session_is_valid, token, required_role=required_role)
+        ):
             await websocket.close(code=1008)
             return None
         return token
 
-    async def watch_websocket_session(websocket: WebSocket, token: str) -> None:
+    async def watch_websocket_session(
+        websocket: WebSocket, token: str, *, required_role: str | None = None
+    ) -> None:
         while True:
             await asyncio.sleep(float(ctx.app.state.websocket_auth_recheck_seconds))
-            if not await asyncio.to_thread(session_is_valid, token):
+            if not await asyncio.to_thread(session_is_valid, token, required_role=required_role):
                 await websocket.close(code=1008)
                 return
 
     @router.websocket("/api/v1/server/logs/ws")
     async def logs_socket(websocket: WebSocket) -> None:
-        token = await authenticate_websocket(websocket)
+        token = await authenticate_websocket(websocket, required_role="owner")
         if token is None:
             return
         await websocket.accept()
@@ -587,7 +600,9 @@ def register(ctx: AppContext) -> APIRouter:
                         lambda event: websocket.send_json(event.__dict__), replay=True
                     )
                 )
-            auth_watch = asyncio.create_task(watch_websocket_session(websocket, token))
+            auth_watch = asyncio.create_task(
+                watch_websocket_session(websocket, token, required_role="owner")
+            )
             while (await websocket.receive())["type"] != "websocket.disconnect":
                 pass
         except (WebSocketDisconnect, RuntimeError):

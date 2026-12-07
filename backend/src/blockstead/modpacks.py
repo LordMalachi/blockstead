@@ -12,9 +12,9 @@ installer path used by new profiles.
 import hashlib
 import io
 import json
-import shutil
+import re
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlparse
 
 import httpx
@@ -43,6 +43,12 @@ MAX_MRPACK_BYTES = 256 * 1024 * 1024
 MAX_PACK_FILES = 500
 MAX_OVERRIDE_FILES = 500
 MAX_OVERRIDE_TOTAL_BYTES = 512 * 1024 * 1024
+MAX_INDEX_BYTES = 4 * 1024 * 1024
+_COPY_CHUNK_BYTES = 64 * 1024
+_MC_VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z._-]{0,31}$")
+_LOADER_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$")
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+_HASH_HEX_LENGTHS = {"sha512": 128, "sha1": 40}
 MRPACK_ALLOWED_HOSTS = frozenset(
     {"cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com"}
 )
@@ -87,6 +93,13 @@ class ModpackResult(BaseModel):
 
 
 def _safe_relative(raw: str) -> PurePosixPath:
+    if (
+        "\x00" in raw
+        or ":" in raw
+        or PureWindowsPath(raw).drive
+        or PureWindowsPath(raw).is_absolute()
+    ):
+        raise ModpackError(f"The pack lists an unsafe file path: {raw[:120]}")
     path = PurePosixPath(raw.replace("\\", "/"))
     if (
         path.is_absolute()
@@ -95,6 +108,10 @@ def _safe_relative(raw: str) -> PurePosixPath:
     ):
         raise ModpackError(f"The pack lists an unsafe file path: {raw[:120]}")
     return path
+
+
+def _is_eula_path(relative: PurePosixPath) -> bool:
+    return len(relative.parts) == 1 and relative.parts[0].casefold() == "eula.txt"
 
 
 def _checked_url(raw: object) -> str:
@@ -115,9 +132,12 @@ def parse_mrpack(data: bytes) -> ModpackIndex:
         raise ModpackError("The modpack file is larger than Blockstead accepts.")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            raw = archive.read("modrinth.index.json")
+            with archive.open("modrinth.index.json") as handle:
+                raw = handle.read(MAX_INDEX_BYTES + 1)
     except (zipfile.BadZipFile, KeyError) as exc:
         raise ModpackError("That file is not a Modrinth modpack (.mrpack).") from exc
+    if len(raw) > MAX_INDEX_BYTES:
+        raise ModpackError("The modpack index is larger than Blockstead accepts.")
     try:
         index = json.loads(raw.decode("utf-8", errors="replace"))
     except json.JSONDecodeError as exc:
@@ -127,6 +147,9 @@ def parse_mrpack(data: bytes) -> ModpackIndex:
     dependencies = index.get("dependencies")
     if not isinstance(dependencies, dict) or not isinstance(dependencies.get("minecraft"), str):
         raise ModpackError("The modpack does not say which Minecraft version it needs.")
+    mc_version = dependencies["minecraft"]
+    if not _MC_VERSION_RE.fullmatch(mc_version):
+        raise ModpackError("The modpack declares an unsupported Minecraft version format.")
     loaders = [
         (LOADER_KEYS[key], value)
         for key, value in dependencies.items()
@@ -135,6 +158,8 @@ def parse_mrpack(data: bytes) -> ModpackIndex:
     if len(loaders) != 1:
         raise ModpackError("The modpack does not declare exactly one mod loader.")
     loader, loader_version = loaders[0]
+    if not _LOADER_VERSION_RE.fullmatch(loader_version):
+        raise ModpackError("The modpack declares an unsupported loader version format.")
     entries = index.get("files")
     if not isinstance(entries, list):
         raise ModpackError("The modpack index had an unexpected shape.")
@@ -145,7 +170,10 @@ def parse_mrpack(data: bytes) -> ModpackIndex:
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
             raise ModpackError("The modpack index had an unexpected shape.")
-        path = str(_safe_relative(entry["path"]))
+        rel_path = _safe_relative(entry["path"])
+        if _is_eula_path(rel_path):
+            raise ModpackError("The modpack tried to overwrite eula.txt via its file list.")
+        path = str(rel_path)
         env = entry.get("env")
         if isinstance(env, dict) and env.get("server") == "unsupported":
             skipped.append(path)
@@ -156,7 +184,11 @@ def parse_mrpack(data: bytes) -> ModpackIndex:
         algorithm, checksum = None, None
         for candidate in ("sha512", "sha1"):
             value = hashes.get(candidate) if isinstance(hashes, dict) else None
-            if isinstance(value, str):
+            if (
+                isinstance(value, str)
+                and len(value) == _HASH_HEX_LENGTHS[candidate]
+                and _HEX_RE.fullmatch(value)
+            ):
                 algorithm, checksum = candidate, value
                 break
         if algorithm is None:
@@ -165,7 +197,7 @@ def parse_mrpack(data: bytes) -> ModpackIndex:
     name = index.get("name")
     return ModpackIndex(
         name=name if isinstance(name, str) and name.strip() else "Modpack",
-        minecraft_version=dependencies["minecraft"],
+        minecraft_version=mc_version,
         loader=loader,
         loader_version=loader_version,
         files=files,
@@ -179,6 +211,7 @@ def _extract_overrides(data: bytes, target: Path) -> tuple[int, list[str]]:
     members = 0
     total = 0
     notes: list[str] = []
+    target_resolved = target.resolve(strict=False)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             for prefix in ("overrides/", "server-overrides/"):
@@ -192,19 +225,30 @@ def _extract_overrides(data: bytes, target: Path) -> tuple[int, list[str]]:
                             "Blockstead accepts."
                         )
                     relative = _safe_relative(info.filename[len(prefix) :])
-                    if str(relative) == "eula.txt":
+                    if _is_eula_path(relative):
                         notes.append(
                             "The pack included eula.txt; Blockstead skipped it because "
                             "the EULA must be accepted explicitly."
                         )
                         continue
-                    total += info.file_size
-                    if total > MAX_OVERRIDE_TOTAL_BYTES:
-                        raise ModpackError("The pack's bundled files are too large to import.")
                     destination = target / relative
+                    dest_resolved = destination.resolve(strict=False)
+                    if (
+                        dest_resolved == target_resolved
+                        or target_resolved not in dest_resolved.parents
+                    ):
+                        raise ModpackError(
+                            f"The pack lists an unsafe file path: {info.filename[:120]}"
+                        )
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(info) as source, destination.open("wb") as sink:
-                        shutil.copyfileobj(source, sink, length=1024 * 1024)
+                        while chunk := source.read(_COPY_CHUNK_BYTES):
+                            total += len(chunk)
+                            if total > MAX_OVERRIDE_TOTAL_BYTES:
+                                raise ModpackError(
+                                    "The pack's bundled files are too large to import."
+                                )
+                            sink.write(chunk)
                     written += 1
     except ModpackError:
         raise

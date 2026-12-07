@@ -85,7 +85,16 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
   const snapshot = state.data ?? { state: "UNKNOWN" as const, pid: null, exit_code: null, reason: "Checking server state" };
   const scope = profileId && profile ? scopeFor(profile, snapshot, profiles.data ?? []) : null;
 
-  async function logout() { await api("/auth/logout", { method: "POST" }); clearCsrf(); onLogout(); }
+  async function logout() {
+    try {
+      await api("/auth/logout", { method: "POST" });
+    } catch {
+      // Sign out locally even if the backend request fails.
+    } finally {
+      clearCsrf();
+      onLogout();
+    }
+  }
 
   const visibleWorkspaceNav = role === "owner" ? workspaceNav : workspaceNav.filter(item => item.to !== "/system");
   const visibleServerNav = role === "owner" ? serverNav : serverNav.filter(item => ["overview", "players", "backups", "world-care"].includes(item.path));

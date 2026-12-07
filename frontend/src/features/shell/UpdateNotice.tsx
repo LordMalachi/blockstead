@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type UpdateStatus } from "../../api/client";
 import { Button } from "../../components/Button";
+import { useRole } from "./role";
 
 /** Slow on purpose: nothing here changes minute to minute. */
 const POLL_MS = 60_000;
@@ -65,6 +66,8 @@ function banner(status: UpdateStatus): { tone: string; message: string } | null 
  */
 export function UpdateNotice() {
   const client = useQueryClient();
+  const owner = useRole() === "owner";
+  const [dismissedCommit, setDismissedCommit] = useState<string | null>(null);
   const status = useQuery({
     queryKey: ["updates"],
     queryFn: () => api<UpdateStatus>("/updates/status"),
@@ -76,8 +79,17 @@ export function UpdateNotice() {
     onSuccess: data => client.setQueryData(["updates"], data),
   });
 
-  const announcement = status.data?.announcement ?? null;
-  const dismiss = useCallback(() => acknowledge.mutate(), [acknowledge]);
+  const rawAnnouncement = status.data?.announcement ?? null;
+  const announcement =
+    rawAnnouncement && rawAnnouncement.commit !== dismissedCommit ? rawAnnouncement : null;
+  const dismiss = useCallback(() => {
+    if (!rawAnnouncement) return;
+    if (!owner) {
+      setDismissedCommit(rawAnnouncement.commit);
+      return;
+    }
+    acknowledge.mutate();
+  }, [acknowledge, owner, rawAnnouncement]);
 
   const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -147,7 +159,17 @@ export function UpdateNotice() {
           {announcement.summary && <p><strong>What changed:</strong> {announcement.summary}</p>}
         </div>
         <div className="walkthrough-actions">
-          <span />
+          {acknowledge.isError ? (
+            <Button
+              type="button"
+              className="button--secondary button--small"
+              onClick={() => rawAnnouncement && setDismissedCommit(rawAnnouncement.commit)}
+            >
+              Close for now
+            </Button>
+          ) : (
+            <span />
+          )}
           <Button onClick={dismiss} disabled={acknowledge.isPending}>
             {acknowledge.isPending ? "Closing…" : "Got it"}
           </Button>

@@ -1003,6 +1003,7 @@ def register(ctx: AppContext) -> APIRouter:
                     )
                 ctx.app.state.active_profile_id = None
             try:
+                ctx.cancel_crash_restart(target.id)
                 await ctx.start_profile(target, "normal")
             except (InvalidTransition, HTTPException) as exc:
                 db.add(
@@ -1138,7 +1139,7 @@ def register(ctx: AppContext) -> APIRouter:
             )
         )
         db.commit()
-        ctx.events.publish("profile", {"profile_id": profile.id})
+        ctx.events.publish("profiles_changed", {"profile_id": profile.id})
         return runtime_payload(profile, db)
 
     return router

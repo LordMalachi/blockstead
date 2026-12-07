@@ -98,19 +98,13 @@ def test_correct_password_clears_failed_login_throttle(client: TestClient) -> No
     ).status_code == 201
     client.cookies.clear()
 
-    for _ in range(5):
+    for _ in range(4):
         failed = client.post(
             "/api/v1/auth/login",
             headers=ORIGIN,
             json={"username": "owner", "password": "definitely the wrong password"},
         )
         assert failed.status_code == 401
-    limited = client.post(
-        "/api/v1/auth/login",
-        headers=ORIGIN,
-        json={"username": "owner", "password": "definitely the wrong password"},
-    )
-    assert limited.status_code == 429
 
     accepted = client.post(
         "/api/v1/auth/login",
@@ -118,6 +112,16 @@ def test_correct_password_clears_failed_login_throttle(client: TestClient) -> No
         json={"username": "owner", "password": PASSWORD},
     )
     assert accepted.status_code == 200
+    client.cookies.clear()
+
+    # Successful login clears prior failed attempts so 4 more mistakes still return 401.
+    for _ in range(4):
+        retried = client.post(
+            "/api/v1/auth/login",
+            headers=ORIGIN,
+            json={"username": "owner", "password": "definitely the wrong password"},
+        )
+        assert retried.status_code == 401
 
 
 def test_reset_password_works_immediately_while_login_is_throttled(
@@ -217,3 +221,68 @@ def test_password_reset_closes_an_authenticated_log_socket(client: TestClient) -
             websocket.receive_json()
 
     assert closed.value.code == 1008
+
+
+def test_login_rate_limiter_blocks_valid_password_after_max_failures(client: TestClient) -> None:
+    setup = client.post(
+        "/api/v1/setup/admin",
+        headers=ORIGIN,
+        json={"username": "owner", "password": PASSWORD},
+    )
+    assert setup.status_code == 201
+    owner_csrf = setup.json()["csrf_token"]
+    client.post(
+        "/api/v1/auth/logout",
+        headers={**ORIGIN, "X-CSRF-Token": owner_csrf},
+    )
+
+    for _ in range(5):
+        resp = client.post(
+            "/api/v1/auth/login",
+            headers=ORIGIN,
+            json={"username": "owner", "password": "wrong-password-1234"},
+        )
+        assert resp.status_code == 401
+
+    locked = client.post(
+        "/api/v1/auth/login",
+        headers=ORIGIN,
+        json={"username": "owner", "password": PASSWORD},
+    )
+    assert locked.status_code == 429
+
+
+def test_viewer_can_logout_and_cannot_open_logs_websocket(client: TestClient) -> None:
+    owner_setup = client.post(
+        "/api/v1/setup/admin",
+        headers=ORIGIN,
+        json={"username": "owner", "password": PASSWORD},
+    )
+    assert owner_setup.status_code == 201
+    owner_csrf = owner_setup.json()["csrf_token"]
+    created_viewer = client.post(
+        "/api/v1/accounts",
+        headers={**ORIGIN, "X-CSRF-Token": owner_csrf},
+        json={"username": "helper", "password": PASSWORD, "role": "viewer"},
+    )
+    assert created_viewer.status_code == 201
+
+    client.post("/api/v1/auth/logout", headers={**ORIGIN, "X-CSRF-Token": owner_csrf})
+    viewer_login = client.post(
+        "/api/v1/auth/login",
+        headers=ORIGIN,
+        json={"username": "helper", "password": PASSWORD},
+    )
+    assert viewer_login.status_code == 200
+    viewer_csrf = viewer_login.json()["csrf_token"]
+
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/api/v1/server/logs/ws", headers=ORIGIN):
+            pass
+    assert closed.value.code == 1008
+
+    logout = client.post(
+        "/api/v1/auth/logout",
+        headers={**ORIGIN, "X-CSRF-Token": viewer_csrf},
+    )
+    assert logout.status_code == 204

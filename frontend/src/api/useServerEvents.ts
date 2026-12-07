@@ -119,8 +119,8 @@ export function useServerEvents(): boolean {
       };
 
       current.onclose = event => {
+        if (disposed || socket !== current) return;
         setEventsConnected(false);
-        if (disposed) return;
         if (event.code === SESSION_ENDED) {
           notifyAuthExpired();
           return;

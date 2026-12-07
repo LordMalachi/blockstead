@@ -15,6 +15,7 @@ import { NavIcon } from "../../components/NavIcon";
 import { Tooltip } from "../../components/Tooltip";
 import { formatBytes, formatRelativeTime } from "../../lib/format";
 import { useEventsConnected } from "../../api/useServerEvents";
+import { useRole } from "../shell/role";
 
 function formatWhen(value: string): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -156,6 +157,7 @@ export function BackupsPanel({
   running: boolean;
   serverState?: ProcessState["state"];
 }) {
+  const owner = useRole() === "owner";
   const cache = useQueryClient();
   const restoreReview = useRef<HTMLDivElement>(null);
   const restoreTrigger = useRef<HTMLButtonElement | null>(null);
@@ -179,6 +181,7 @@ export function BackupsPanel({
   const policy = useQuery({
     queryKey: ["backup-policy", profileId],
     queryFn: () => api<BackupPolicy>(`/profiles/${profileId}/backup-policy`),
+    enabled: owner,
   });
   const create = useMutation({
     mutationFn: () => api<BackupRecord>(`/profiles/${profileId}/backups`, { method: "POST" }),
@@ -282,7 +285,7 @@ export function BackupsPanel({
           <Button ref={guideTrigger} className="button--light button--small" aria-expanded={guideOpen} aria-controls="backup-guide" onClick={() => guideOpen ? closeGuide() : setGuideOpen(true)}>
             {guideOpen ? "Hide backup guide" : "Open backup guide"}
           </Button>
-          {folderPaths.length > 0 && <div className="heading-with-help">
+          {owner && folderPaths.length > 0 && <div className="heading-with-help">
             <Button className="button--light button--small" onClick={() => openStorageFolders(folderPaths)}>
               {folderPaths.length > 1 ? "Open backup folders" : "Open backup folder"}
             </Button>
@@ -322,9 +325,9 @@ export function BackupsPanel({
     {guideOpen && <BackupGuide close={closeGuide} />}
 
     <nav className="workspace-jump" aria-label="Backup Center sections">
-      <a href="#create-backup"><span>01</span><strong>Protect now</strong><small>Create a verified copy</small></a>
-      <a href="#backup-history"><span>02</span><strong>History</strong><small>Review and restore</small></a>
-      <a href="#backup-settings"><span>03</span><strong>Storage rules</strong><small>Retention and mirrors</small></a>
+      {owner && <a href="#create-backup"><span>01</span><strong>Protect now</strong><small>Create a verified copy</small></a>}
+      <a href="#backup-history"><span>{owner ? "02" : "01"}</span><strong>History</strong><small>{owner ? "Review and restore" : "Verified restore points"}</small></a>
+      {owner && <a href="#backup-settings"><span>03</span><strong>Storage rules</strong><small>Retention and mirrors</small></a>}
     </nav>
 
     {inProgress && <div className="backup-progress" role="status" aria-live="polite">
@@ -332,7 +335,7 @@ export function BackupsPanel({
       <div><strong>Backup in progress</strong><p>Minecraft’s world is being archived. History refreshes automatically when it finishes.</p></div>
     </div>}
 
-    <section className="backup-action" id="create-backup" aria-labelledby="create-backup-heading">
+    {owner && <section className="backup-action" id="create-backup" aria-labelledby="create-backup-heading">
       <span className="backup-action__icon" aria-hidden="true"><NavIcon name="package" /></span>
       <div>
         <div className="heading-with-help">
@@ -350,7 +353,7 @@ export function BackupsPanel({
         <Button disabled={createLocked} onClick={() => create.mutate()}>{create.isPending ? "Backing up…" : inProgress ? "Backup in progress" : changingState ? "Wait for server" : "Back up now"}</Button>
         <small>No folder choice is needed; Blockstead stores this restore point privately.</small>
       </div>
-    </section>
+    </section>}
 
     {create.error && <p className="error" role="alert">{create.error.message}</p>}
     {exportNotice && <p className="success" role="status">{exportNotice}</p>}
@@ -440,7 +443,7 @@ export function BackupsPanel({
                     <div><dt>Size</dt><dd>{record.size_bytes == null ? "—" : formatBytes(record.size_bytes)}</dd></div>
                     <div><dt>Duration</dt><dd>{formatDuration(record.duration_ms)}</dd></div>
                   </dl>
-                  <div className="backup-record__actions">
+                  {owner && <div className="backup-record__actions">
                     {record.status === "completed" && record.archive_available ? <>
                       <Button className="button--secondary button--small" aria-label={`Restore backup from ${formatWhen(record.created_at)}`} disabled={restore.isPending} onClick={event => { if (restore.isPending) return; restoreTrigger.current = event.currentTarget; restore.reset(); setRestoreTarget(record); }}>Restore…</Button>
                       <Button className="button--quiet button--small" aria-label={`Save a copy of backup from ${formatWhen(record.created_at)}`} onClick={() => {
@@ -460,12 +463,12 @@ export function BackupsPanel({
                       }}>Save a copy…</Button>
                       <Button className="button--quiet button--small" aria-label={`Run recovery test from ${formatWhen(record.created_at)}`} disabled={recoveryDrill.isPending} onClick={() => recoveryDrill.mutate(record.id)}>{recoveryDrill.isPending ? "Testing…" : "Test recovery"}</Button>
                     </> : record.status === "completed" && !record.archive_available ? <small>The retained archive is no longer available.</small> : null}
-                  </div>
+                  </div>}
                 </li>)}
               </ol>}
     </section>
 
-    <section className="backup-policy" id="backup-settings" aria-labelledby="retention-heading">
+    {owner ? <section className="backup-policy" id="backup-settings" aria-labelledby="retention-heading">
       <div className="workspace-section__heading">
         <div>
           <p className="eyebrow">Storage housekeeping</p>
@@ -554,6 +557,6 @@ export function BackupsPanel({
       </form>}
       {savePolicy.error && <p className="error" role="alert">{savePolicy.error.message}</p>}
       {savePolicy.isSuccess && <p className="success" role="status">Retention saved.{savePolicy.data.expired_now > 0 && ` ${savePolicy.data.expired_now} older backup${savePolicy.data.expired_now === 1 ? "" : "s"} removed.`}</p>}
-    </section>
+    </section> : <p className="muted-note">View-only account: creating backups, restores, portable exports, and storage rule changes belong to the owner.</p>}
   </section>;
 }

@@ -9,7 +9,6 @@ backups); there is no general filesystem browser.
 """
 
 import os
-import shutil
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -46,7 +45,7 @@ def resolve_within(root: Path, relative: str) -> Path:
     (even one that would resolve back inside ``root``) — the workspace never
     edits or replaces a file through a symlink.
     """
-    if not relative or "\x00" in relative:
+    if not relative or "\x00" in relative or ":" in relative:
         raise FilePathError("That file path is not usable.")
     posix = PurePosixPath(relative.replace("\\", "/"))
     if posix.is_absolute() or not posix.parts or any(
@@ -231,6 +230,7 @@ def extract_zip_safely(
     *,
     max_files: int = MAX_EXTRACT_FILES,
     max_total_bytes: int = MAX_EXTRACT_BYTES,
+    excluded_top_level: frozenset[str] = frozenset(),
 ) -> Path:
     """Validate and extract a zip archive into a private staging directory
     beside ``destination``. The caller promotes staging into place with
@@ -272,14 +272,24 @@ def extract_zip_safely(
                         "The archive contains more files than Blockstead accepts."
                     )
                 member_target = resolve_within(staging, info.filename)
-                total += info.file_size
-                if total > max_total_bytes:
-                    raise FilePathError(
-                        "The archive's total size is larger than Blockstead accepts."
-                    )
+                if excluded_top_level:
+                    top_name = member_target.relative_to(staging).parts[0]
+                    if top_name in excluded_top_level or (
+                        os.name == "nt"
+                        and top_name.casefold() in {item.casefold() for item in excluded_top_level}
+                    ):
+                        raise FilePathError(
+                            "The archive tried to write into a protected folder."
+                        )
                 member_target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(info) as source, member_target.open("wb") as sink:
-                    shutil.copyfileobj(source, sink, length=1024 * 1024)
+                    while chunk := source.read(64 * 1024):
+                        total += len(chunk)
+                        if total > max_total_bytes:
+                            raise FilePathError(
+                                "The archive's total size is larger than Blockstead accepts."
+                            )
+                        sink.write(chunk)
         if count == 0:
             raise FilePathError("The archive is empty.")
     except FilePathError:

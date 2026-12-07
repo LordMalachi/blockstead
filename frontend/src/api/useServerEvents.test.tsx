@@ -77,3 +77,18 @@ test("stops reconnecting and expires auth on session end 1008", () => {
   act(() => { vi.advanceTimersByTime(60_000); });
   expect(FakeEventSocket.instances).toHaveLength(1);
 });
+
+test("ignores stale socket onclose after StrictMode cleanup and reconnect", () => {
+  const client = new QueryClient();
+  const first = renderHook(() => useServerEvents(), { wrapper: wrapperFor(client) });
+  const staleSocket = FakeEventSocket.instances[0];
+  first.unmount();
+
+  const second = renderHook(() => useServerEvents(), { wrapper: wrapperFor(client) });
+  const liveSocket = FakeEventSocket.instances[1];
+  liveSocket.open();
+  expect(second.result.current).toBe(true);
+
+  staleSocket.drop(1006);
+  expect(second.result.current).toBe(true);
+});

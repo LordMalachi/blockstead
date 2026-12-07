@@ -49,7 +49,9 @@ def reset_administrator_password(database_path: Path, password: str) -> str:
         password_hash = hash_password(password)
         factory = create_session_factory(database_path)
         with factory.begin() as db:
-            administrators = list(db.scalars(select(Administrator)).all())
+            administrators = list(
+                db.scalars(select(Administrator).where(Administrator.role == "owner")).all()
+            )
             if not administrators:
                 raise PasswordResetError(
                     "No administrator account exists yet. Create it in the Blockstead dashboard."

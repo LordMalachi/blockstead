@@ -542,7 +542,13 @@ def register(ctx: AppContext) -> APIRouter:
         profile.backup_compression = payload.compression
         profile.backup_exclude_caches = payload.exclude_caches
         profile.backup_deduplicate = payload.deduplicate
-        expired = enforce_retention(db, profile, ctx.config.data_dir)
+        if (
+            profile_id in ctx.restoring_profiles
+            or profile_id in ctx.recovery_drill_profiles
+        ):
+            expired = []
+        else:
+            expired = enforce_retention(db, profile, ctx.config.data_dir)
         db.add(
             AuditEvent(
                 admin_id=admin.id,

@@ -10,6 +10,7 @@ import {
   type TroubleshootingProblemId,
 } from "../../api/client";
 import { Button } from "../../components/Button";
+import { useRole } from "../shell/role";
 
 type Stage = "problem" | "checks" | "results";
 
@@ -29,6 +30,7 @@ export function TroubleshootingWizard({
   profiles: Profile[];
   suggestedProfileId?: string;
 }) {
+  const owner = useRole() === "owner";
   const initialProfile = suggestedProfileId ?? (profiles.length === 1 ? profiles[0]?.id : "");
   const [profileId, setProfileId] = useState(initialProfile ?? "");
   const [problemId, setProblemId] = useState<TroubleshootingProblemId | "">("");
@@ -210,7 +212,7 @@ export function TroubleshootingWizard({
         </li>)}
       </ul>
 
-      {assessment.data.actions.length > 0 && <div className="troubleshooting-repairs">
+      {owner && assessment.data.actions.length > 0 && <div className="troubleshooting-repairs">
         <h3>Available repairs</h3>
         {assessment.data.actions.map(action => <article key={action.id}>
           <div><strong>{action.label}</strong><p>{action.description}</p><small>{action.impact}</small></div>
@@ -238,7 +240,7 @@ export function TroubleshootingWizard({
       </div>
     </>}
 
-    {pendingAction && <div className="troubleshooting-confirmation" role="dialog" aria-modal="true" aria-labelledby="repair-confirmation-heading">
+    {owner && pendingAction && <div className="troubleshooting-confirmation" role="dialog" aria-modal="true" aria-labelledby="repair-confirmation-heading">
       <div>
         <p className="eyebrow">Permission required</p>
         <h3 id="repair-confirmation-heading">Review “{pendingAction.label}”</h3>
