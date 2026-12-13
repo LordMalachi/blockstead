@@ -125,12 +125,14 @@ function renderPanel(
   stopped = true,
   view: ExtensionsView = inventory,
   options: {
+    searchResponse?: () => Response;
     curseforgeSaveResponse?: () => Response;
     updateRecoveries?: ExtensionUpdateRecovery[];
   } = {},
 ) {
   const fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
     const target = url;
+    if (target.includes("/catalog/search") && options.searchResponse) return Promise.resolve(options.searchResponse());
     if (target.includes("/settings/curseforge") && init?.method === "PUT" && options.curseforgeSaveResponse) {
       return Promise.resolve(options.curseforgeSaveResponse());
     }
@@ -402,4 +404,65 @@ test("moves focus through inline removal confirmation", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Cancel removing Lithium" }));
 
   expect(screen.getByRole("button", { name: "Remove Lithium" })).toHaveFocus();
+});
+
+test("browses by category without a keyword and resets to recommendations", async () => {
+  const fetch = renderPanel();
+  fireEvent.click(await screen.findByRole("button", { name: "optimization" }));
+  expect(await screen.findByText("Performance mod.")).toBeVisible();
+  expect(fetch).toHaveBeenCalledWith(expect.stringContaining("query=&categories=optimization"), expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: "List view" }));
+  expect(screen.getByRole("button", { name: "List view" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(await screen.findByText("Geyser")).toBeVisible();
+  expect(screen.getByRole("button", { name: "optimization" })).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining("query=&categories=&sort=downloads"), expect.anything()));
+});
+
+test("filters locally while typing, falls back when search fails and retries the submitted query", async () => {
+  let offline = true;
+  const fetch = renderPanel(true, inventory, {
+    searchResponse: () => offline
+      ? new Response(JSON.stringify({ error: { message: "Provider offline" } }), { status: 400 })
+      : new Response(JSON.stringify(searchPage)),
+  });
+  const input = await screen.findByLabelText("Search projects listed for this server");
+  fireEvent.change(input, { target: { value: "bedrock" } });
+  expect(await screen.findByText("Geyser")).toBeVisible();
+  expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining("/catalog/search"), expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  expect(await screen.findByText("Provider offline")).toBeVisible();
+  expect(screen.getByText("Geyser")).toBeVisible();
+  offline = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Performance mod.")).toBeVisible();
+  expect(screen.queryByText("Provider offline")).not.toBeInTheDocument();
+});
+
+test("filters installed and disabled files without changing bulk actions or contacting a provider", async () => {
+  const fetch = renderPanel(true, { ...inventory, disabled_entries: [
+    { ...inventory.entries[0], display_name: "Example", identifier: "example", file_name: "example.jar", version: "2.3.4" },
+  ] });
+  const input = await screen.findByLabelText("Search installed extensions");
+  fireEvent.change(input, { target: { value: "2.3" } });
+  expect(screen.getByRole("button", { name: "Enable Example" })).toBeEnabled();
+  expect(screen.queryByText("Lithium")).not.toBeInTheDocument();
+  fireEvent.change(input, { target: { value: "LITHIUM.JAR" } });
+  expect(screen.getByText("Lithium")).toBeVisible();
+  expect(screen.queryByText("example.jar")).not.toBeInTheDocument();
+  expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining("/catalog/search"), expect.anything());
+});
+
+test("manual-only projects cannot be installed through the release picker", async () => {
+  renderPanel(true, inventory, { searchResponse: () => new Response(JSON.stringify({
+    ...searchPage, projects: [{ ...searchPage.projects[0], installable: false, page_url: "https://example.com/project" }],
+  })) });
+  fireEvent.click(await screen.findByRole("button", { name: "Search" }));
+  expect(await screen.findByRole("link", { name: "Get in browser" })).toHaveAttribute("href", "https://example.com/project");
+  fireEvent.click(screen.getByRole("button", { name: "Show versions for Lithium" }));
+  expect(await screen.findByText("Manual download only")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Install version 2.0.0" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close releases" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

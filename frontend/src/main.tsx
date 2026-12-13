@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { initTheme } from "./lib/theme";
+import "@fontsource-variable/manrope";
+import "@fontsource/jersey-25/latin-400.css";
 import "./styles/index.css";
 
 initTheme();

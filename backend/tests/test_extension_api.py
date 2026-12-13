@@ -578,6 +578,15 @@ def test_search_passes_filters_and_reports_paging(
     body = response.json()
     assert body["total"] == 42 and body["offset"] == 20 and body["limit"] == 20
 
+    search_url = f"/api/v1/profiles/{paper_profile}/catalog/search?query="
+    assert client.get(search_url, headers=headers).status_code == 422
+    for filters in ("categories=chat", "sort=downloads"):
+        response = client.get(f"{search_url}&{filters}", headers=headers)
+        assert response.status_code == 200
+        assert captured["query"] == ""
+        assert captured["categories"] == (["chat"] if filters.startswith("categories") else [])
+    assert client.get(f"{search_url}{'x' * 101}&sort=downloads", headers=headers).status_code == 422
+
 
 def test_categories_and_versions_endpoints(
     api: tuple[TestClient, Path],

@@ -109,3 +109,21 @@ test("highlights the server folder control when the API reports a field error", 
   await user.click(screen.getByRole("button", { name: /Use suggested name.*family-server-2/ }));
   expect(directory).toHaveValue("family-server-2");
 });
+
+test("retries a failed version lookup without resetting the server form", async () => {
+  const user = userEvent.setup();
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(respond({ error: { code: "UNAVAILABLE", message: "Could not fetch releases" } }, 503))
+    .mockResolvedValueOnce(respond({ distribution: "vanilla", versions: ["1.21.1"] }));
+  vi.stubGlobal("fetch", fetch);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><ProvisionPanel stopped onCreated={vi.fn()} /></QueryClientProvider>);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not fetch releases");
+  await user.type(screen.getByLabelText("Profile name"), " 2");
+  await user.click(screen.getByRole("button", { name: "Retry versions" }));
+  await waitFor(() => expect(screen.getByLabelText("Minecraft version")).toHaveValue("1.21.1"));
+  expect(screen.getByLabelText("Profile name")).toHaveValue("Family Server 2");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

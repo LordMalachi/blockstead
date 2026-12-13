@@ -44,7 +44,7 @@ export function PlayersPage() {
 
 export function ModsPage() {
   const scope = useServerScope();
-  return <Suspense fallback={<SectionFallback />}><ExtensionsPanel key={scope.profile.id} profileId={scope.profile.id} stopped={scope.stopped} /></Suspense>;
+  return <Suspense fallback={<SectionFallback />}><ExtensionsPanel distribution={scope.profile.distribution} minecraftVersion={scope.profile.minecraft_version} key={scope.profile.id} profileId={scope.profile.id} stopped={scope.stopped} /></Suspense>;
 }
 
 export function SchedulePage() {

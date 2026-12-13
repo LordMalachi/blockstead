@@ -28,30 +28,20 @@ import { ExtensionGuide } from "./ExtensionGuide";
 import { ExtensionRow } from "./ExtensionRow";
 import { ModConfigEditor } from "./ModConfigEditor";
 import { LoadoutSafetyPanel } from "./LoadoutSafetyPanel";
-import { RecommendationCard } from "./RecommendationCard";
+import { ProjectCard } from "./ProjectCard";
+import { WorkshopNav } from "./WorkshopNav";
+import { CatalogToolbar } from "./CatalogToolbar";
+import "./workshop.css";
 import { SharedMapCard, SHARED_MAP_PROJECT_ID } from "./SharedMapCard";
-import { VersionChooser, type CatalogSource } from "./VersionChooser";
+import { SOURCE_LABELS, type CatalogSource } from "./catalog";
 
 export type { CatalogSource };
 
-const SORT_OPTIONS = [
-  ["relevance", "Relevance"],
-  ["downloads", "Most downloaded"],
-  ["follows", "Most followed"],
-  ["newest", "Newest"],
-  ["updated", "Recently updated"],
-] as const;
 const MAX_CATALOG_OFFSET = 1000;
 const MAX_MANUAL_FILES = 20;
 const INVENTORY_STALE_TIME = 5_000;
 const CATALOG_STALE_TIME = 60_000;
 const SHARED_MAP_STALE_TIME = 5 * 60_000;
-
-const SOURCE_LABELS: Record<CatalogSource, string> = {
-  modrinth: "Modrinth",
-  hangar: "Hangar (PaperMC)",
-  curseforge: "CurseForge",
-};
 
 interface ActionRequest {
   endpoint: string;
@@ -65,7 +55,14 @@ interface ExtensionInstallResult {
   warnings?: string[];
 }
 
-export function ExtensionsPanel({ profileId, stopped }: { profileId: string; stopped: boolean }) {
+interface ExtensionsPanelProps {
+  profileId: string;
+  stopped: boolean;
+  distribution?: string;
+  minecraftVersion?: string | null;
+}
+
+export function ExtensionsPanel({ profileId, stopped, distribution, minecraftVersion }: ExtensionsPanelProps) {
   const client = useQueryClient();
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState("");
@@ -76,8 +73,9 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
   const [sort, setSort] = useState<string>("relevance");
   const [offset, setOffset] = useState(0);
   const [source, setSource] = useState<CatalogSource>("modrinth");
-  const [versionsFor, setVersionsFor] = useState<string | null>(null);
-  const [recommendationVersionsFor, setRecommendationVersionsFor] = useState<string | null>(null);
+  const [installedQuery, setInstalledQuery] = useState("");
+  const [listMode, setListMode] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [reviewedUpdate, setReviewedUpdate] = useState<ExtensionUpdateReviewResponse | null>(null);
   const [appliedUpdate, setAppliedUpdate] = useState<ExtensionUpdateResult | null>(null);
@@ -151,15 +149,18 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
     queryKey: ["extension-categories", profileId, source],
     queryFn: () => api<{ categories: string[] }>(`/profiles/${profileId}/catalog/categories?source=${source}`),
     enabled: inventory.data?.directory != null && catalogReady,
+    retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
+  const browsing = Boolean(searched || chosenCategories.length || sort !== "relevance");
   const results = useQuery({
     queryKey: ["extension-search", profileId, source, searched, chosenCategories, sort, offset],
     queryFn: () => api<CatalogSearch>(
       `/profiles/${profileId}/catalog/search?source=${source}&query=${encodeURIComponent(searched)}&categories=${encodeURIComponent(chosenCategories.join(","))}&sort=${sort}&offset=${offset}`,
     ),
-    enabled: Boolean(searched) && catalogReady,
+    retry: false,
+    enabled: browsing && catalogReady && inventory.data?.directory != null,
     staleTime: CATALOG_STALE_TIME,
     refetchOnWindowFocus: false,
   });
@@ -357,10 +358,24 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
 
   function search(event: FormEvent) {
     event.preventDefault();
-    if (!query.trim() || !catalogReady) return;
-    setOffset(0);
-    setVersionsFor(null);
+    if (!catalogReady) return;
+    changePage(0);
+    if (searched && searched === query.trim() && offset === 0) void results.refetch();
     setSearched(query.trim());
+    if (!query.trim() && !chosenCategories.length && sort === "relevance") setSort("downloads");
+  }
+
+  function resetSearch() {
+    setSearched("");
+    setQuery("");
+    setSort("relevance");
+    setOffset(0);
+    setChosenCategories([]);
+  }
+
+  function changePage(next: number) {
+    setOffset(next);
+    document.getElementById("extension-catalog")?.scrollIntoView?.();
   }
 
   function toggleCategory(name: string) {
@@ -375,12 +390,12 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
     setSource(next);
     setChosenCategories([]);
     setOffset(0);
-    setVersionsFor(null);
+    if (next !== "modrinth" && !searched && sort === "relevance") setSort("downloads");
   }
 
   function install(projectId: string, versionId?: string, installSource: CatalogSource = source) {
     clearNotice();
-    setInstallingProjectId(projectId);
+    setInstallingProjectId(`${installSource}:${projectId}`);
     action.mutate({
       endpoint: `/profiles/${profileId}/extensions/install`,
       init: { method: "POST", body: JSON.stringify({ project_id: projectId, source: installSource, ...(versionId ? { version_id: versionId } : {}) }) },
@@ -451,9 +466,13 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
   const unsupported = view != null && view.directory == null;
   const activeCount = view?.entries.length ?? 0;
   const disabledCount = view?.disabled_entries.length ?? 0;
-  const categoryLimit = source === "curseforge" ? 1 : 5;
-  const availableSources = (Object.keys(SOURCE_LABELS) as CatalogSource[])
-    .filter(key => key !== "hangar" || view?.directory === "plugins");
+  const filter = installedQuery.trim().toLowerCase();
+  const matches = (entry: ExtensionEntry) => [entry.display_name, entry.identifier, entry.file_name, entry.version]
+    .some(value => value?.toLowerCase().includes(filter));
+  const activeFiles = view?.entries.filter(matches) ?? [];
+  const disabledFiles = view?.disabled_entries.filter(matches) ?? [];
+  const loader = distribution ?? recommendations.data?.distribution;
+  const version = minecraftVersion ?? recommendations.data?.minecraft_version;
   const squaremapPresent = Boolean(view && [...view.entries, ...view.disabled_entries].some(
     entry => entry.identifier?.toLowerCase() === SHARED_MAP_PROJECT_ID
       || entry.display_name?.toLowerCase() === SHARED_MAP_PROJECT_ID,
@@ -462,29 +481,29 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
   const retainedUpdate = updateRecoveries.data?.recoveries?.[0] ?? null;
   const updateRecoveryId = appliedUpdate?.recovery_id ?? retainedUpdate?.recovery_id ?? null;
 
-  return <section className="card extensions-workspace" id="extensions">
-    <header className="workspace-hero workspace-hero--extensions">
-      <div className="workspace-hero__copy">
-        <p className="eyebrow">Mods and plugins</p>
-        <div className="workspace-hero__title">
-          <span className="workspace-hero__icon"><NavIcon name="blocks" /></span>
-          <h2>Extension Workshop</h2>
-        </div>
-        <p>Build a server loadout, filter releases for this Minecraft setup, and keep every file change clear and deliberate.</p>
-        <div className="workspace-hero__actions">
-          <Button ref={guideTrigger} className="button--light button--small" aria-expanded={guideOpen} aria-controls="extension-guide" onClick={() => guideOpen ? closeGuide() : setGuideOpen(true)}>
-            {guideOpen ? "Hide extension guide" : "Open extension guide"}
-          </Button>
-          {view && !unsupported && <span className={`workspace-state${stopped ? " workspace-state--ready" : " workspace-state--locked"}`}>
-            <i aria-hidden="true" />{stopped ? "Ready for file changes" : "Browsing open · changes locked"}
-          </span>}
-        </div>
-      </div>
-      <div className="workspace-stats" aria-label="Extension summary">
-        <article><span>Active</span><strong>{view ? activeCount : "—"}</strong><small>in this loadout</small></article>
-        <article><span>Disabled</span><strong>{view ? disabledCount : "—"}</strong><small>kept for later</small></article>
-        <article><span>Workshop</span><strong>{!view ? "Loading" : unsupported ? "Unavailable" : stopped ? "Open" : "Browse"}</strong><small>{!view ? "reading this profile" : unsupported ? "vanilla profile" : stopped ? "server stopped" : "install after stop"}</small></article>
-      </div>
+  const pageSize = results.data?.limit ?? 20;
+  const total = results.data?.total ?? 0;
+  const catalog = browsing ? results : recommendations;
+  const localSearch = !browsing || (!!results.error && !results.data);
+  const localTerm = localSearch ? (browsing ? searched : query.trim()).toLowerCase() : "";
+  const localResults = localTerm
+    ? recommended.filter(item => [item.title, item.purpose, item.project_id].some(value => value.toLowerCase().includes(localTerm)))
+    : recommended;
+  const showLocal = localSearch && (!browsing || !!localTerm);
+  const heading = showLocal
+    ? localTerm ? "Matching recommendations" : "Recommended for this server"
+    : searched ? `Results for “${searched}”` : SOURCE_LABELS[source] + " " + view?.directory;
+  const cardProps = { profileId, stopped, busy: action.isPending, install };
+
+  return <section className="extensions-workspace" id="extensions">
+    <header className="workshop-banner">
+      <div className="workshop-glints" aria-hidden="true">{Array.from({ length: 9 }, (_, i) => <i key={i} />)}</div>
+      <p><NavIcon name="blocks" />{loader === "neoforge" ? "NeoForge" : loader || "Minecraft"}{version && " · Minecraft " + version}</p>
+      <h2>Extension Workshop</h2>
+      <Button ref={guideTrigger} className="button--small" aria-expanded={guideOpen} aria-controls="extension-guide"
+        aria-label={guideOpen ? "Hide extension guide" : "Open extension guide"} onClick={() => guideOpen ? closeGuide() : setGuideOpen(true)}>
+        <NavIcon name="help" />{guideOpen ? "Hide guide" : "Workshop guide"}
+      </Button>
     </header>
 
     {guideOpen && <ExtensionGuide close={closeGuide} />}
@@ -493,14 +512,9 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
 
     {!view && inventory.isLoading ? <div className="workspace-loading" role="status"><span aria-hidden="true" /><p>Reading this server’s extension loadout…</p></div> : unsupported ? <div className="workspace-empty workspace-empty--blocks">
       <span className="workspace-empty__icon"><NavIcon name="blocks" /></span>
-      <div><p className="eyebrow">Vanilla profile</p><h3>This server has no extension loader</h3><p>Vanilla does not load mod jars. Create a Fabric, Forge, Quilt, or NeoForge profile for mods, or a Paper profile for plugins.</p></div>
+      <div><p className="eyebrow">Vanilla profile</p><h3>This server has no extension loader</h3><p>Vanilla does not load mod jars. Create a Fabric, Forge, Quilt, or NeoForge profile for mods, or a Paper profile for plugins.</p><Link className="button button--secondary button--small" to={`/servers/${profileId}/maintenance`}>Create a modded copy</Link></div>
     </div> : view ? <>
-      <nav className="workspace-jump" aria-label="Extension workspace sections">
-        <a href="#extension-loadout"><span>01</span><strong>Manage</strong><small>Active and disabled</small></a>
-        <a href="#loadout-safety"><span>02</span><strong>Test</strong><small>Validate and preserve</small></a>
-        <a href="#extension-catalog"><span>03</span><strong>Discover</strong><small>Search listed projects</small></a>
-        <a href="#extension-config"><span>04</span><strong>Configure</strong><small>Tune generated files</small></a>
-      </nav>
+      <WorkshopNav count={activeCount + disabledCount} />
 
       {!stopped && <div className="workspace-lock-note" role="note">
         <span aria-hidden="true">■</span>
@@ -518,9 +532,11 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
           <span>{extension.classification.replaceAll("_", " ")}</span>
           <small>{extension.detail}</small>
           {extension.identifier && ["compatible_candidate", "replacement_needed"].includes(extension.classification) && <button type="button" className="button button--quiet button--small" onClick={() => {
+            resetSearch();
+            setSource("modrinth");
             setQuery(extension.identifier ?? extension.name);
             setSearched(extension.identifier ?? extension.name);
-            document.getElementById("extension-catalog")?.scrollIntoView({ behavior: "smooth" });
+            document.getElementById("extension-catalog")?.scrollIntoView();
           }}>Find for this loader</button>}
         </li>)}</ul>}
         <div className="row-actions">
@@ -532,38 +548,213 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
         </div>
       </div>}
 
-      <section className="workspace-section extension-recommendations" id="extension-recommendations" aria-labelledby="extension-recommendations-heading">
-        <div className="workspace-section__heading">
-          <div>
-            <p className="eyebrow">Curated starting points</p>
-            <h3 id="extension-recommendations-heading">Recommended for this server</h3>
-            <p>These projects are selected for this loader. Releases are checked against this server’s Minecraft version before installation.</p>
+      <section className="discovery" id="extension-catalog" aria-labelledby="catalog-heading">
+        <CatalogToolbar key={source} plugins={view.directory === "plugins"} ready={catalogReady}
+          fetching={results.isFetching} query={query} search={search}
+          changeQuery={value => {
+            setQuery(value);
+            if (!value) { setSearched(""); setOffset(0); }
+          }}
+          source={source} switchSource={switchSource} sort={sort}
+          changeSort={value => { setSort(value); setOffset(0); }}
+          categories={categories.data?.categories ?? []} chosen={chosenCategories}
+          toggle={toggleCategory} filtered={browsing} reset={resetSearch}
+          retryCategories={categories.error ? () => void categories.refetch() : undefined} />
+        {source === "curseforge" && curseforge.data && !curseforge.data.configured && <form className="curseforge-key-form" onSubmit={saveCurseForgeKey}>
+          <div><strong>Connect your CurseForge key</strong><p>Searching CurseForge needs your own free API key. Blockstead stores it on this computer only and never shows it again.</p></div>
+          <label>CurseForge API key<input name="api_key" type="password" required minLength={8} placeholder="Paste your key" {...curseforgeKeyErrors.controlProps("api_key")} /></label>
+          {curseforgeKeyErrors.get("api_key") && <FieldNotice id={curseforgeKeyErrors.noticeId("api_key")} error={curseforgeKeyErrors.get("api_key")!} />}
+          <Button disabled={keyAction.isPending}>Save key</Button>
+        </form>}
+        {source === "curseforge" && curseforge.data?.configured && <div className="catalog-key-status"><span>CurseForge is connected on this computer.</span><Button className="button--quiet button--small" disabled={keyAction.isPending} onClick={() => { clearNotice(); keyAction.mutate({ endpoint: "/settings/curseforge", init: { method: "DELETE" }, success: "CurseForge key removed from this computer." }); }}>Remove key</Button></div>}
+        {source === "curseforge" && curseforge.error && <div className="query-error"><p className="error" role="alert">CurseForge settings could not be loaded: {curseforge.error.message}</p><Button className="button--secondary button--small" onClick={() => void curseforge.refetch()}>Try again</Button></div>}
+
+        {catalogReady && <>
+          <div className="discovery-heading">
+            <h3 id="catalog-heading" aria-live="polite">
+              {heading}
+              {browsing && results.data && <span>{total.toLocaleString()} matches</span>}
+            </h3>
+            <div role="group" aria-label="Project layout">
+              <button type="button" aria-label="Grid view" aria-pressed={!listMode} onClick={() => setListMode(false)}><NavIcon name="grid" /></button>
+              <button type="button" aria-label="List view" aria-pressed={listMode} onClick={() => setListMode(true)}><NavIcon name="list" /></button>
+            </div>
           </div>
-          {recommendations.isFetching && <span className="section-count">Checking compatibility…</span>}
-        </div>
-        {recommendations.error && <p className="error" role="alert">Recommendations could not be checked: {recommendations.error.message}</p>}
-        {!recommendations.error && !recommended.length && !recommendations.isFetching && <p className="empty-note">No curated recommendations are available for this server distribution.</p>}
-        {recommended.length > 0 && <div className="recommendation-list">
-          {recommended.map(recommendation => {
-            const conflict = recommendation.conflict_group
-              ? recommended.find(item => item.id !== recommendation.id && item.conflict_group === recommendation.conflict_group && item.active)
-              : undefined;
-            return <RecommendationCard
-              key={recommendation.id}
-              profileId={profileId}
-              recommendation={recommendation}
-              stopped={stopped}
-              busy={action.isPending}
-              expanded={recommendationVersionsFor === recommendation.id}
-              conflictingTitle={conflict?.title}
-              toggleVersions={() => setRecommendationVersionsFor(current => current === recommendation.id ? null : recommendation.id)}
-              install={install}
-            />;
-          })}
-        </div>}
+          {catalog.isLoading && <div role="status" className="discovery-loading">
+            <span>{browsing ? "Searching " + SOURCE_LABELS[source] + "…" : "Checking recommended releases…"}</span>
+            <div className="project-grid" aria-hidden="true"><i /><i /><i /></div>
+          </div>}
+          {catalog.error && <div className="query-error">
+            <div role="alert">
+              <strong>{browsing ? SOURCE_LABELS[source] + " search failed" : "Recommendations unavailable"}</strong>
+              <p>{catalog.error.message}</p>
+              {browsing && showLocal && <p>Showing local recommendations by keyword only.</p>}
+            </div>
+            <Button className="button--secondary button--small" onClick={() => void catalog.refetch()}>Try again</Button>
+          </div>}
+          <div className={listMode ? "project-grid project-grid--list" : "project-grid"}>
+            {!showLocal ? results.data?.projects.map(project => {
+              const names = [project.slug?.toLowerCase(), project.title?.toLowerCase()];
+              const sameName = (entry: ExtensionEntry) => [entry.identifier, entry.display_name]
+                .some(name => name && names.includes(name.toLowerCase()));
+              const active = view.entries.find(sameName);
+              const existing = active ?? view.disabled_entries.find(sameName);
+              return <ProjectCard key={source + project.project_id} {...cardProps} item={project} source={source}
+                match={existing ? `Similar name in ${active ? "active" : "disabled"} files · ${existing.file_name}` : undefined}
+                installing={installingProjectId === source + ":" + project.project_id} />;
+            }) : localResults.slice(0, showAll || localTerm ? undefined : 6).map(item => {
+              const conflict = item.conflict_group
+                ? recommended.find(other => other.id !== item.id && other.conflict_group === item.conflict_group && other.active)
+                : undefined;
+              return <ProjectCard key={item.id} {...cardProps} item={item} source={item.source}
+                conflictingTitle={conflict?.title} installing={installingProjectId === item.source + ":" + item.project_id} />;
+            })}
+          </div>
+          {localTerm && !localResults.length && recommendations.data && <p className="empty-note">
+            {browsing ? "No matching local recommendations." : "No matching recommendations. Press Search to check " + SOURCE_LABELS[source] + "."}
+          </p>}
+          {!browsing && !localTerm && !recommended.length && recommendations.data && <p className="empty-note">No recommendations for this loader. Search or choose a category above.</p>}
+          {!browsing && !localTerm && recommended.length > 6 && <div className="pager">
+            <Button className="button--secondary button--small" onClick={() => setShowAll(!showAll)} aria-expanded={showAll}>
+              {showAll ? "Show fewer" : `Show all ${recommended.length} recommendations`}
+            </Button>
+          </div>}
+          {browsing && results.data && !results.data.projects.length && <div className="catalog-empty catalog-empty--small">
+            <h4>No matches for this server</h4><p>Try a shorter search or remove a category.</p>
+            <Button className="button--secondary button--small" onClick={resetSearch}>Reset search</Button>
+          </div>}
+          {browsing && results.data && (total > pageSize || offset > 0) && <div className="pager">
+            <Button className="button--secondary button--small" disabled={offset === 0 || results.isFetching}
+              onClick={() => changePage(Math.max(0, offset - pageSize))}>Previous</Button>
+            {offset < total && <span>{offset + 1}–{Math.min(offset + pageSize, total)} of {total.toLocaleString()}</span>}
+            <Button className="button--secondary button--small" disabled={offset >= MAX_CATALOG_OFFSET || offset + pageSize >= total || results.isFetching}
+              onClick={() => changePage(Math.min(MAX_CATALOG_OFFSET, offset + pageSize))}>Next</Button>
+          </div>}
+        </>}
       </section>
 
-      <section className="manual-install manual-install--prominent" aria-labelledby="manual-install-heading">
+      {view?.warnings.length ? <div className="workspace-warning-stack" aria-label="Extension warnings">
+        {view.warnings.map(warning => <div className="warning" key={`${warning.code}-${warning.files.join()}`}>
+          <strong>{warning.code.replace("-", " ")}</strong>
+          <span>{warning.message}</span>
+          <small>{warning.files.join(", ")}</small>
+        </div>)}
+      </div> : null}
+
+      {view.truncated && <div className="warning"><strong>Large loadout</strong><span>Showing the first 200 extension files. The counts and lists may not include every jar in this server.</span></div>}
+
+      <section className="workspace-section extension-loadout" id="extension-loadout" aria-labelledby="loadout-heading">
+        <div className="workspace-section__heading">
+          <div>
+            <p className="eyebrow">Your loadout</p>
+            <div className="heading-with-help">
+              <h3 id="loadout-heading">Installed extensions</h3>
+              <Tooltip label="Why extension changes require a stopped server">Minecraft loads jars at startup and may keep their files open while it runs. Waiting for a full stop prevents partial updates and unclear dependency states.</Tooltip>
+            </div>
+            <p>See what will load on the next start, park files without deleting them, and check recognized projects for updates.</p>
+          </div>
+          <Button className="button--secondary button--small" disabled={!view?.entries.length || updates.isFetching} onClick={() => { clearNotice(); void updates.refetch(); }}>
+            {updates.isFetching ? "Checking…" : "Check for updates"}
+          </Button>
+        </div>
+
+        {view && (activeCount > 0 || disabledCount > 0) && <div className="vanilla-switch">
+          <span className="vanilla-switch__icon" aria-hidden="true">▦</span>
+          <div>
+            <strong>Vanilla switch</strong>
+            <span>{activeCount
+              ? `Turn all ${activeCount} ${view.directory === "plugins" ? "plugins" : "mods"} off at once to play plain Minecraft. Nothing is deleted, and everything can come back with one click.`
+              : "Everything is off — the server plays like plain Minecraft. Bring it all back whenever you like."}</span>
+          </div>
+          <div className="row-actions">
+            {activeCount > 0 && <Button className="button--secondary button--small" disabled={!stopped || action.isPending} onClick={() => bulk(false)}>Disable all</Button>}
+            {disabledCount > 0 && <Button className="button--secondary button--small" disabled={!stopped || action.isPending} onClick={() => bulk(true)}>Enable all</Button>}
+          </div>
+        </div>}
+
+        {updates.data && !updates.isFetching && <p className="update-summary" role="status">
+          {updates.data.updates.length ? `${updates.data.updates.length} update${updates.data.updates.length === 1 ? "" : "s"} available.` : "Everything Modrinth recognizes is up to date."}
+          {updates.data.unknown.length ? ` ${updates.data.unknown.length} file${updates.data.unknown.length === 1 ? " was" : "s were"} not matched to Modrinth.` : ""}
+        </p>}
+        {updates.error && <div className="query-error"><p className="error" role="alert">Update check failed: {updates.error.message}</p><Button className="button--secondary button--small" onClick={() => void updates.refetch()}>Check again</Button></div>}
+        {reviewUpdate.isPending && <p className="empty-note" role="status">Resolving the update files and required dependencies…</p>}
+
+        {reviewedUpdate && <div className="extension-update-review" aria-label="Extension update review">
+          <div>
+            <p className="eyebrow">Reviewed update</p>
+            <h4>{reviewedUpdate.review.file_name} → {reviewedUpdate.review.new_file_name}</h4>
+            <p>For Minecraft {reviewedUpdate.review.minecraft_version ?? "version unknown"} on {reviewedUpdate.review.distribution}. {reviewedUpdate.review.required_java_major ? `The server still requires Java ${reviewedUpdate.review.required_java_major}.` : "The Java requirement could not be confirmed."} A restart is required.</p>
+          </div>
+          <ul>
+            {reviewedUpdate.review.files.map(file => <li key={`${file.role}-${file.file_name}`}>
+              <strong>{file.file_name}</strong>
+              <span>{file.role === "replacement" ? "Replaces the installed extension" : file.action === "already_present" ? "Required dependency already present" : `Install required dependency${file.required_by ? ` for ${file.required_by}` : ""}`}</span>
+            </li>)}
+          </ul>
+          <p>{reviewedUpdate.review.rollback_detail}</p>
+          <p className={reviewedUpdate.maintenance_plan.protection.verified && (reviewedUpdate.maintenance_plan.protection.age_hours ?? 25) <= 24 ? "success" : "warning"}>
+            {reviewedUpdate.maintenance_plan.protection.verified && (reviewedUpdate.maintenance_plan.protection.age_hours ?? 25) <= 24
+              ? `Protection verified: ${reviewedUpdate.maintenance_plan.protection.detail}`
+              : "A fresh verified world backup is required before Blockstead will apply this version-changing update."}
+          </p>
+          <div className="row-actions">
+            {(!reviewedUpdate.maintenance_plan.protection.verified || (reviewedUpdate.maintenance_plan.protection.age_hours ?? 25) > 24) && <Link className="button button--secondary button--small" to={`/servers/${profileId}/backups`}>Create a backup</Link>}
+            <Button
+              className="button--small"
+              disabled={!stopped || applyUpdate.isPending || !reviewedUpdate.maintenance_plan.protection.verified || (reviewedUpdate.maintenance_plan.protection.age_hours ?? 25) > 24}
+              onClick={() => applyUpdate.mutate(reviewedUpdate)}
+            >
+              {applyUpdate.isPending ? "Applying reviewed update…" : "Apply reviewed update"}
+            </Button>
+            <Button className="button--quiet button--small" onClick={() => setReviewedUpdate(null)}>Cancel</Button>
+          </div>
+        </div>}
+
+        {updateRecoveryId && <div className="extension-update-recovery" role="status">
+          <div>
+            <strong>Previous extension retained</strong>
+            <span>{appliedUpdate?.rollback_detail ?? `Blockstead rechecked the live update files and preserved ${retainedUpdate?.old_file ?? "extension"}. This recovery remains available after a reload.`}</span>
+          </div>
+          <Button
+            className="button--secondary button--small"
+            disabled={!stopped || rollbackUpdate.isPending}
+            onClick={() => rollbackUpdate.mutate(updateRecoveryId)}
+          >
+            {rollbackUpdate.isPending ? "Restoring…" : "Undo this update"}
+          </Button>
+        </div>}
+
+        {(activeCount + disabledCount > 0 || installedQuery) && <label className="discovery-input installed-search">
+          <NavIcon name="search" />
+          <input type="search" aria-label="Search installed extensions" placeholder="Filter installed files by name, ID or version…"
+            value={installedQuery} onChange={event => setInstalledQuery(event.target.value)} />
+        </label>}
+        <div className="extension-columns">
+          <div className="extension-list-panel">
+            <div className="list-heading"><h4>Active</h4><span>{activeFiles.length}</span></div>
+            <ul className="extension-list">
+              {activeFiles.map(entry => <ExtensionRow
+                key={entry.file_name}
+                entry={entry}
+                disabled={false}
+                locked={!stopped || action.isPending || reviewUpdate.isPending || applyUpdate.isPending}
+                act={manage}
+                update={updates.data?.updates.find(item => item.file_name === entry.file_name)}
+              />)}
+              {!activeFiles.length && filter ? <li className="empty-note">No active matches.</li> : !activeCount && <li className="empty-note">No active files in {view.directory}/.</li>}
+            </ul>
+          </div>
+          <div className="extension-list-panel extension-list-panel--disabled">
+            <div className="list-heading"><h4>Disabled</h4><span>{disabledFiles.length}</span></div>
+            <ul className="extension-list">
+              {disabledFiles.map(entry => <ExtensionRow key={entry.file_name} entry={entry} disabled locked={!stopped || action.isPending} act={manage} />)}
+              {!disabledFiles.length && filter ? <li className="empty-note">No disabled matches.</li> : !disabledCount && <li className="empty-note">Nothing is disabled.</li>}
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="extension-upload" className="manual-install manual-install--prominent" aria-labelledby="manual-install-heading">
         <div>
           <p className="eyebrow">Install downloaded files</p>
           <h3 id="manual-install-heading">Bring your own {view.directory === "plugins" ? "Paper plugins" : "mods"}</h3>
@@ -658,122 +849,6 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
         {applyManualImport.error && <p className="error" role="alert">{applyManualImport.error.message}</p>}
       </section>
 
-      {view?.warnings.length ? <div className="workspace-warning-stack" aria-label="Extension warnings">
-        {view.warnings.map(warning => <div className="warning" key={`${warning.code}-${warning.files.join()}`}>
-          <strong>{warning.code.replace("-", " ")}</strong>
-          <span>{warning.message}</span>
-          <small>{warning.files.join(", ")}</small>
-        </div>)}
-      </div> : null}
-
-      {view.truncated && <div className="warning"><strong>Large loadout</strong><span>Showing the first 200 extension files. The counts and lists may not include every jar in this server.</span></div>}
-
-      <section className="workspace-section extension-loadout" id="extension-loadout" aria-labelledby="loadout-heading">
-        <div className="workspace-section__heading">
-          <div>
-            <p className="eyebrow">Your loadout</p>
-            <div className="heading-with-help">
-              <h3 id="loadout-heading">Installed extensions</h3>
-              <Tooltip label="Why extension changes require a stopped server">Minecraft loads jars at startup and may keep their files open while it runs. Waiting for a full stop prevents partial updates and unclear dependency states.</Tooltip>
-            </div>
-            <p>See what will load on the next start, park files without deleting them, and check recognized projects for updates.</p>
-          </div>
-          <Button className="button--secondary button--small" disabled={!view?.entries.length || updates.isFetching} onClick={() => { clearNotice(); void updates.refetch(); }}>
-            {updates.isFetching ? "Checking…" : "Check for updates"}
-          </Button>
-        </div>
-
-        {view && (activeCount > 0 || disabledCount > 0) && <div className="vanilla-switch">
-          <span className="vanilla-switch__icon" aria-hidden="true">▦</span>
-          <div>
-            <strong>Vanilla switch</strong>
-            <span>{activeCount
-              ? `Turn all ${activeCount} ${view.directory === "plugins" ? "plugins" : "mods"} off at once to play plain Minecraft. Nothing is deleted, and everything can come back with one click.`
-              : "Everything is off — the server plays like plain Minecraft. Bring it all back whenever you like."}</span>
-          </div>
-          <div className="row-actions">
-            {activeCount > 0 && <Button className="button--secondary button--small" disabled={!stopped || action.isPending} onClick={() => bulk(false)}>Disable all</Button>}
-            {disabledCount > 0 && <Button className="button--secondary button--small" disabled={!stopped || action.isPending} onClick={() => bulk(true)}>Enable all</Button>}
-          </div>
-        </div>}
-
-        {updates.data && !updates.isFetching && <p className="update-summary" role="status">
-          {updates.data.updates.length ? `${updates.data.updates.length} update${updates.data.updates.length === 1 ? "" : "s"} available.` : "Everything Modrinth recognizes is up to date."}
-          {updates.data.unknown.length ? ` ${updates.data.unknown.length} file${updates.data.unknown.length === 1 ? " was" : "s were"} not matched to Modrinth.` : ""}
-        </p>}
-        {updates.error && <div className="query-error"><p className="error" role="alert">Update check failed: {updates.error.message}</p><Button className="button--secondary button--small" onClick={() => void updates.refetch()}>Check again</Button></div>}
-        {reviewUpdate.isPending && <p className="empty-note" role="status">Resolving the update files and required dependencies…</p>}
-
-        {reviewedUpdate && <div className="extension-update-review" aria-label="Extension update review">
-          <div>
-            <p className="eyebrow">Reviewed update</p>
-            <h4>{reviewedUpdate.review.file_name} → {reviewedUpdate.review.new_file_name}</h4>
-            <p>For Minecraft {reviewedUpdate.review.minecraft_version ?? "version unknown"} on {reviewedUpdate.review.distribution}. {reviewedUpdate.review.required_java_major ? `The server still requires Java ${reviewedUpdate.review.required_java_major}.` : "The Java requirement could not be confirmed."} A restart is required.</p>
-          </div>
-          <ul>
-            {reviewedUpdate.review.files.map(file => <li key={`${file.role}-${file.file_name}`}>
-              <strong>{file.file_name}</strong>
-              <span>{file.role === "replacement" ? "Replaces the installed extension" : file.action === "already_present" ? "Required dependency already present" : `Install required dependency${file.required_by ? ` for ${file.required_by}` : ""}`}</span>
-            </li>)}
-          </ul>
-          <p>{reviewedUpdate.review.rollback_detail}</p>
-          <p className={reviewedUpdate.maintenance_plan.protection.verified && (reviewedUpdate.maintenance_plan.protection.age_hours ?? 25) <= 24 ? "success" : "warning"}>
-            {reviewedUpdate.maintenance_plan.protection.verified && (reviewedUpdate.maintenance_plan.protection.age_hours ?? 25) <= 24
-              ? `Protection verified: ${reviewedUpdate.maintenance_plan.protection.detail}`
-              : "A fresh verified world backup is required before Blockstead will apply this version-changing update."}
-          </p>
-          <div className="row-actions">
-            {(!reviewedUpdate.maintenance_plan.protection.verified || (reviewedUpdate.maintenance_plan.protection.age_hours ?? 25) > 24) && <Link className="button button--secondary button--small" to={`/servers/${profileId}/backups`}>Create a backup</Link>}
-            <Button
-              className="button--small"
-              disabled={!stopped || applyUpdate.isPending || !reviewedUpdate.maintenance_plan.protection.verified || (reviewedUpdate.maintenance_plan.protection.age_hours ?? 25) > 24}
-              onClick={() => applyUpdate.mutate(reviewedUpdate)}
-            >
-              {applyUpdate.isPending ? "Applying reviewed update…" : "Apply reviewed update"}
-            </Button>
-            <Button className="button--quiet button--small" onClick={() => setReviewedUpdate(null)}>Cancel</Button>
-          </div>
-        </div>}
-
-        {updateRecoveryId && <div className="extension-update-recovery" role="status">
-          <div>
-            <strong>Previous extension retained</strong>
-            <span>{appliedUpdate?.rollback_detail ?? `Blockstead rechecked the live update files and preserved ${retainedUpdate?.old_file ?? "extension"}. This recovery remains available after a reload.`}</span>
-          </div>
-          <Button
-            className="button--secondary button--small"
-            disabled={!stopped || rollbackUpdate.isPending}
-            onClick={() => rollbackUpdate.mutate(updateRecoveryId)}
-          >
-            {rollbackUpdate.isPending ? "Restoring…" : "Undo this update"}
-          </Button>
-        </div>}
-
-        <div className="extension-columns">
-          <div className="extension-list-panel">
-            <div className="list-heading"><h4>Active</h4><span>{activeCount}</span></div>
-            <ul className="extension-list">
-              {view?.entries.map(entry => <ExtensionRow
-                key={entry.file_name}
-                entry={entry}
-                disabled={false}
-                locked={!stopped || action.isPending || reviewUpdate.isPending || applyUpdate.isPending}
-                act={manage}
-                update={updates.data?.updates.find(item => item.file_name === entry.file_name)}
-              />)}
-              {view && !activeCount && <li className="empty-note">No active files in {view.directory}/.</li>}
-            </ul>
-          </div>
-          <div className="extension-list-panel extension-list-panel--disabled">
-            <div className="list-heading"><h4>Disabled</h4><span>{disabledCount}</span></div>
-            <ul className="extension-list">
-              {view?.disabled_entries.map(entry => <ExtensionRow key={entry.file_name} entry={entry} disabled locked={!stopped || action.isPending} act={manage} />)}
-              {view && !disabledCount && <li className="empty-note">Nothing is disabled.</li>}
-            </ul>
-          </div>
-        </div>
-      </section>
-
       <LoadoutSafetyPanel
         profileId={profileId}
         stopped={stopped}
@@ -786,13 +861,14 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
         disabledEntries={view.disabled_entries}
         map={sharedMap.data}
         stopped={stopped}
-        busy={action.isPending && installingProjectId === SHARED_MAP_PROJECT_ID}
+        busy={action.isPending}
+        installing={installingProjectId === "modrinth:" + SHARED_MAP_PROJECT_ID}
         lowResourceBusy={applySharedMapLowResource.isPending}
         applyLowResource={() => applySharedMapLowResource.mutate()}
         lowResourceResult={applySharedMapLowResource.data}
         lowResourceError={applySharedMapLowResource.error?.message ?? null}
         install={() => {
-          setInstallingProjectId(SHARED_MAP_PROJECT_ID);
+          setInstallingProjectId("modrinth:" + SHARED_MAP_PROJECT_ID);
           action.mutate({
             endpoint: `/profiles/${profileId}/extensions/install`,
             init: { method: "POST", body: JSON.stringify({ project_id: SHARED_MAP_PROJECT_ID }) },
@@ -804,109 +880,6 @@ export function ExtensionsPanel({ profileId, stopped }: { profileId: string; sto
           });
         }}
       />}
-
-      <section className="workspace-section catalog-workbench" id="extension-catalog" aria-labelledby="catalog-heading">
-        <div className="workspace-section__heading">
-          <div>
-            <p className="eyebrow">Discover</p>
-            <div className="heading-with-help">
-              <h3 id="catalog-heading">Find projects for this server</h3>
-              <Tooltip label="How project filtering works">Results are filtered by this profile’s Minecraft version and loader. Installs verify published checksums and include required dependencies, but Blockstead cannot guarantee that add-ons work together.</Tooltip>
-            </div>
-            <p>Browse freely while the server runs; installation buttons unlock after a safe stop.</p>
-          </div>
-          {results.data && <span className="section-count">{results.data.total?.toLocaleString() ?? results.data.projects.length} matches</span>}
-        </div>
-
-        <form className="catalog-search" role="search" onSubmit={search}>
-          <label>
-            <span>Search projects listed for this server</span>
-            <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Try Lithium, LuckPerms, voice chat…" />
-          </label>
-          <Button disabled={!query.trim() || !catalogReady || results.isFetching}>{results.isFetching ? "Searching…" : source === "curseforge" && !catalogReady ? "Add key to search" : "Search"}</Button>
-        </form>
-
-        <div className="catalog-browser">
-          <aside className="catalog-sidebar" aria-label="Catalog filters">
-            <label>Catalog
-              <select value={source} onChange={event => switchSource(event.target.value as CatalogSource)}>
-                {availableSources.map(key => <option key={key} value={key}>{SOURCE_LABELS[key]}</option>)}
-              </select>
-            </label>
-            <label>Sort by
-              <select value={sort} onChange={event => { setSort(event.target.value); setOffset(0); }}>
-                {SORT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
-            {Boolean(categories.data?.categories?.length) && <div className="catalog-category-filter">
-              <div><strong>Categories</strong><small>{chosenCategories.length}/{categoryLimit} selected</small></div>
-              <div className="category-chips" role="group" aria-label="Category filters">
-                {categories.data?.categories.map(name => <button
-                  key={name}
-                  type="button"
-                  className={chosenCategories.includes(name) ? "chip chip--on" : "chip"}
-                  aria-pressed={chosenCategories.includes(name)}
-                  disabled={!chosenCategories.includes(name) && chosenCategories.length >= categoryLimit}
-                  onClick={() => toggleCategory(name)}
-                >{name.replace(/[_-]/g, " ")}</button>)}
-              </div>
-              {chosenCategories.length > 0 && <Button className="button--quiet button--small" onClick={() => { setChosenCategories([]); setOffset(0); }}>Clear filters</Button>}
-            </div>}
-            {categories.error && <p className="catalog-filter-error" role="alert">Categories unavailable: {categories.error.message}</p>}
-            <p className="catalog-safety-note"><span aria-hidden="true">◆</span> Downloads are checksum-verified before installation.</p>
-          </aside>
-
-          <div className="catalog-content">
-            {source === "curseforge" && curseforge.data && !curseforge.data.configured && <form className="curseforge-key-form" onSubmit={saveCurseForgeKey}>
-              <div><strong>Connect your CurseForge key</strong><p>Searching CurseForge needs your own free API key. Blockstead stores it on this computer only and never shows it again.</p></div>
-              <label>CurseForge API key<input name="api_key" type="password" required minLength={8} placeholder="Paste your key" {...curseforgeKeyErrors.controlProps("api_key")} /></label>
-              {curseforgeKeyErrors.get("api_key") && <FieldNotice id={curseforgeKeyErrors.noticeId("api_key")} error={curseforgeKeyErrors.get("api_key")!} />}
-              <Button disabled={keyAction.isPending}>Save key</Button>
-            </form>}
-            {source === "curseforge" && curseforge.data?.configured && <div className="catalog-key-status"><span>CurseForge is connected on this computer.</span><Button className="button--quiet button--small" disabled={keyAction.isPending} onClick={() => { clearNotice(); keyAction.mutate({ endpoint: "/settings/curseforge", init: { method: "DELETE" }, success: "CurseForge key removed from this computer." }); }}>Remove key</Button></div>}
-            {source === "curseforge" && curseforge.error && <div className="query-error"><p className="error" role="alert">CurseForge settings could not be loaded: {curseforge.error.message}</p><Button className="button--secondary button--small" onClick={() => void curseforge.refetch()}>Try again</Button></div>}
-
-            {!searched && <div className="catalog-empty">
-              <span className="catalog-empty__blocks" aria-hidden="true"><i /><i /><i /></span>
-              <h4>What do you want to add?</h4>
-              <p>Search by project name or purpose. Good starting ideas are performance, permissions, maps, or voice chat.</p>
-            </div>}
-            {results.isFetching && <p className="empty-note" role="status">Searching {SOURCE_LABELS[source]}…</p>}
-            {results.error && <p className="error" role="alert">{results.error.message}</p>}
-            <div className="catalog-results">
-              {results.data?.projects.map(project => {
-                const title = project.title ?? project.slug ?? project.project_id;
-                return <article key={project.project_id}>
-                  <div className="catalog-project__marker" aria-hidden="true">{title.slice(0, 1).toUpperCase()}</div>
-                  <div className="catalog-project__copy">
-                    <div className="catalog-project__title"><strong>{title}</strong><span>{SOURCE_LABELS[source]}</span></div>
-                    <p>{project.description || "No project description was provided."}</p>
-                    <small>{project.author ? `by ${project.author} · ` : ""}{project.downloads?.toLocaleString() ?? "—"} downloads{project.page_url ? <> · <a aria-label={`Open ${title} project page`} href={project.page_url} target="_blank" rel="noreferrer">project page</a></> : null}</small>
-                    {versionsFor === project.project_id && <VersionChooser profileId={profileId} projectId={project.project_id} source={source} locked={!stopped || action.isPending} install={versionId => install(project.project_id, versionId)} />}
-                  </div>
-                  <div className="row-actions catalog-project__actions">
-                    {project.installable === false
-                      ? project.page_url
-                        ? <a className="button button--secondary button--small" href={project.page_url} target="_blank" rel="noreferrer">Get in browser</a>
-                        : <span className="catalog-project__unavailable">Manual download only</span>
-                      : (() => {
-                          const installingThis = action.isPending && installingProjectId === project.project_id;
-                          return <Button className="button--secondary button--small" aria-label={`${installingThis ? "Downloading" : "Install"} ${title}`} disabled={!stopped || action.isPending} onClick={() => install(project.project_id)}>{installingThis ? "Downloading…" : "Install"}</Button>;
-                        })()}
-                    <Button className="button--quiet button--small" aria-label={`${versionsFor === project.project_id ? "Hide" : "Show"} versions for ${title}`} aria-expanded={versionsFor === project.project_id} onClick={() => setVersionsFor(versionsFor === project.project_id ? null : project.project_id)}>{versionsFor === project.project_id ? "Hide versions" : "Versions"}</Button>
-                  </div>
-                </article>;
-              })}
-              {results.data && !results.data.projects.length && <div className="catalog-empty catalog-empty--small"><h4>No matches this time</h4><p>Try a shorter search or clear one of the category filters.</p></div>}
-            </div>
-            {results.data && (results.data.total ?? 0) > (results.data.limit ?? 20) && <div className="pager">
-              <Button className="button--quiet button--small" disabled={offset === 0 || results.isFetching} onClick={() => { setVersionsFor(null); setOffset(Math.max(0, offset - (results.data?.limit ?? 20))); }}>Previous</Button>
-              <span>{offset + 1}–{Math.min(offset + (results.data.limit ?? 20), results.data.total ?? 0)} of {results.data.total?.toLocaleString()}</span>
-              <Button className="button--quiet button--small" disabled={offset >= MAX_CATALOG_OFFSET || offset + (results.data.limit ?? 20) >= (results.data.total ?? 0) || results.isFetching} onClick={() => { setVersionsFor(null); setOffset(Math.min(MAX_CATALOG_OFFSET, offset + (results.data?.limit ?? 20))); }}>Next</Button>
-            </div>}
-          </div>
-        </div>
-      </section>
 
       <section className="workspace-section extension-configuration" id="extension-config" aria-label="Extension configuration">
         <p className="eyebrow">Tune the details</p>

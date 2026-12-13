@@ -7,7 +7,8 @@ import { BrandMark } from "../../components/BrandMark";
 import { Button } from "../../components/Button";
 import { NavIcon } from "../../components/NavIcon";
 import { StatusBadge } from "../../components/StatusBadge";
-import { useTheme, type ThemePreference } from "../../lib/theme";
+import { setThemePreference } from "../../lib/theme";
+import { ThemePicker } from "../../components/ThemePicker";
 import { scopeFor } from "../servers/scope";
 import { QuickJumpModal } from "./QuickJumpModal";
 import { UpdateNotice } from "./UpdateNotice";
@@ -46,7 +47,6 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
   const [recentId, setRecentId] = useState("");
   useEffect(() => { if (profileId) setRecentId(profileId); }, [profileId]);
   const eventsConnected = useServerEvents();
-  const [themePref, setThemePref] = useTheme();
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
 
   useEffect(() => {
@@ -109,7 +109,7 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
           aria-label="Quick jump"
           onClick={() => setQuickJumpOpen(true)}
         >
-          <span>Quick jump</span>
+          <NavIcon name="search" /><span>Quick jump</span>
           <kbd>Ctrl K</kbd>
         </button>
         <span
@@ -119,21 +119,7 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
           <i aria-hidden="true" />
           {eventsConnected ? "Live" : "Sync"}
         </span>
-        <label className="theme-control">
-          <span className="sr-only">Color theme</span>
-          <select
-            aria-label="Color theme"
-            className="theme-select"
-            value={themePref}
-            onChange={event => setThemePref(event.target.value as ThemePreference)}
-          >
-            <option value="system">Theme: System</option>
-            <option value="light">Theme: Overworld Paper</option>
-            <option value="dark">Theme: Dark Forest</option>
-            <option value="nether">Theme: Nether Ember</option>
-            <option value="end">Theme: End Amethyst</option>
-          </select>
-        </label>
+        <ThemePicker />
         <Button className="button--quiet sign-out" onClick={() => void logout()}>Sign out</Button>
       </div>
     </header>
@@ -148,7 +134,7 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
           </>}
           <span className="sidebar-scroll-hint" aria-hidden="true" />
         </nav>
-        <div className="privacy-card" data-walkthrough="privacy"><span className="privacy-card__icon" aria-hidden="true">◆</span><div><strong>Local by design</strong><small>Your server data stays on this machine.</small></div></div>
+        <div className="privacy-card" data-walkthrough="privacy"><NavIcon name="shield" /><div><strong>Local by design</strong><small>Your server data stays on this machine.</small></div></div>
       </aside>
       <main id="main">
         <UpdateNotice />
@@ -161,7 +147,7 @@ export function AppShell({ onLogout, role = "owner" }: { onLogout: () => void; r
       onClose={() => setQuickJumpOpen(false)}
       role={role}
       profiles={profiles.data ?? []}
-      onSelectTheme={setThemePref}
+      onSelectTheme={setThemePreference}
     />
   </div></RoleContext.Provider>;
 }

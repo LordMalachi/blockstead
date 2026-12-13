@@ -1,3 +1,4 @@
+import { ProjectIcon } from "./ProjectIcon";
 import { useEffect, useRef, useState } from "react";
 import type { ExtensionEntry, ExtensionUpdate } from "../../api/client";
 import { Button } from "../../components/Button";
@@ -33,7 +34,7 @@ export function ExtensionRow({
   }, [confirmingRemove]);
 
   return <li className={`extension-row${disabled ? " extension-row--disabled" : ""}`}>
-    <div className="extension-row__marker" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</div>
+    <ProjectIcon name={name} />
     <div className="extension-row__details">
       <div className="extension-row__title">
         <strong>{name}</strong>

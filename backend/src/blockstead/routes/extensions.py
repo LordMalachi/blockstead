@@ -470,7 +470,9 @@ def register(ctx: AppContext) -> APIRouter:
         ctx.current(request, db)
         profile, _ = extension_context(profile_id, db)
         catalog_project_pattern(source)
-        if not query.strip() or len(query) > 100:
+        if len(query) > 100 or (
+            not query.strip() and not categories.strip() and sort == "relevance"
+        ):
             raise HTTPException(422, "Enter a search of at most 100 characters.")
         if len(categories) > 300:
             raise HTTPException(422, "That category filter is too long.")

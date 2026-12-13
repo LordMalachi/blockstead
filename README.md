@@ -329,7 +329,7 @@ then keeps the current folders beside the restored ones. Set retention rules to
 keep the right number, age, or total size of primary archives, and optionally
 mirror every successful backup to up to eight existing folders on the host.
 
-Both pages have an **Open … guide** button for a short, in-context walkthrough,
+Both pages have a guide button for a short, in-context walkthrough,
 plus small help buttons beside the choices that are easiest to second-guess.
 For the full friendly reference, see [the mods, plugins, and backups guide](docs/mods-plugins-backups.md).
 

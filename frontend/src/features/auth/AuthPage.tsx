@@ -2,54 +2,106 @@ import { useState, type FormEvent } from "react";
 import { api, setCsrf, type Session } from "../../api/client";
 import { BrandMark } from "../../components/BrandMark";
 import { Button } from "../../components/Button";
+import { NavIcon } from "../../components/NavIcon";
+import { ThemePicker } from "../../components/ThemePicker";
 import "./setup.css";
+
+const passwordMinimum = 12;
 
 export function AuthPage({ setup, onSuccess }: { setup: boolean; onSuccess: (session?: Session) => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
   async function submit(event: FormEvent) {
-    event.preventDefault(); setError(""); setBusy(true);
+    event.preventDefault();
+    setError("");
+    setBusy(true);
     try {
       const session = await api<Session>(setup ? "/setup/admin" : "/auth/login", { method: "POST", body: JSON.stringify({ username, password }) });
       if (session.csrf_token) setCsrf(session.csrf_token);
       onSuccess(session);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to continue."); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to continue.");
+    } finally {
+      setBusy(false);
+    }
   }
+
   return <main className="auth-shell">
     <section className="auth-intro" aria-label="About Blockstead">
-      <a className="auth-brand" href="/" aria-label="Blockstead home"><BrandMark /><span>Blockstead</span></a>
+      <a className="auth-brand" href="/" aria-label="Blockstead home"><BrandMark />Blockstead</a>
       <div className="auth-intro__copy">
-        <p className="eyebrow">Your world. Your machine.</p>
-        <h2>Run your Minecraft server with confidence.</h2>
-        <p>Start, stop, schedule, and care for your server from one calm local dashboard.</p>
-        <ul className="feature-list"><li><span>01</span>Safe server controls</li><li><span>02</span>Live console and players</li><li><span>03</span>Private by default</li></ul>
+        <h2>Your world.<br /><span>Your machine.</span></h2>
+        <p>Run your Minecraft server from one simple, local dashboard.</p>
       </div>
-      <p className="auth-intro__footer">Built for the person who keeps the world running.</p>
+      <div className="auth-sky" aria-hidden="true">
+        <i /><i /><i /><i /><i />
+        <div className="shooting-star" />
+        <div className="fireflies" />
+      </div>
     </section>
-    <section className="auth-panel">
-      <div className="auth-card" aria-labelledby="auth-title">
-        <div className="auth-card__mobile-brand"><BrandMark /><strong>Blockstead</strong></div>
-        <p className="eyebrow">{setup ? "Let’s get you settled" : "Local server care"}</p>
+    <ThemePicker />
+    <section className="auth-panel" aria-labelledby="auth-title">
+      <div className="auth-card">
+        {setup && <ol className="setup-steps" aria-label="Setup progress">
+          <li aria-current="step"><span>1</span>Account</li>
+          <li><span>2</span>Server</li>
+          <li><span>3</span>Launch</li>
+        </ol>}
         <h1 id="auth-title">{setup ? "Welcome to Blockstead" : "Welcome back"}</h1>
-        <p>{setup ? "Create the administrator for this machine. You’ll add your server on the next screen." : "Sign in to manage your Minecraft server."}</p>
-        {setup && <ol className="setup-steps"><li><span>1</span><div><strong>Create your account</strong><small>This is the local Blockstead administrator.</small></div></li><li><span>2</span><div><strong>Add your server folder</strong><small>Blockstead scans it without changing files.</small></div></li><li><span>3</span><div><strong>Review and start</strong><small>Accept the EULA, check readiness, and launch.</small></div></li></ol>}
+        <p>{setup ? "Create a local administrator account to get started." : "Sign in to manage your Minecraft server."}</p>
         <form onSubmit={event => { void submit(event); }}>
-          <label>Username<input autoComplete="username" autoCapitalize="none" spellCheck={false} required minLength={3} value={username} onChange={e => setUsername(e.target.value)} placeholder="Your admin name" /></label>
-          <label>Password<input type="password" autoComplete={setup ? "new-password" : "current-password"} required minLength={12} value={password} onChange={e => setPassword(e.target.value)} placeholder="12 characters or more" /></label>
+          <div>
+            <label htmlFor="username">Username</label>
+            <div className="auth-field">
+              <NavIcon name="user" />
+              <input id="username" maxLength={64} autoComplete="username" autoCapitalize="none" spellCheck={false} required minLength={3}
+                value={username} onChange={e => setUsername(e.target.value)} placeholder={setup ? "Choose a username" : "Enter your username"} />
+            </div>
+          </div>
+          <div>
+            <div className="password-label">
+              <label htmlFor="password">Password</label>
+              {setup && <div className="password-hint" id="password-hint" aria-live="polite">
+                {password && <>
+                  <span aria-hidden="true"><i style={{ width: `${Math.min(100, password.length / passwordMinimum * 100)}%` }} /></span>
+                  {password.length >= passwordMinimum ? "Minimum length met" : `${passwordMinimum - password.length} more to reach ${passwordMinimum}`}
+                </>}
+              </div>}
+            </div>
+            <div className="auth-field">
+              <NavIcon name="lock" />
+              <input id="password" aria-describedby={setup ? "password-hint" : undefined} type={showPassword ? "text" : "password"} autoComplete={setup ? "new-password" : "current-password"}
+                autoCapitalize="none" spellCheck={false} required minLength={passwordMinimum} value={password} onChange={e => setPassword(e.target.value)}
+                placeholder={setup ? `At least ${passwordMinimum} characters` : "Enter your password"} />
+              <button type="button" onClick={() => setShowPassword(visible => !visible)}>
+                <NavIcon name={showPassword ? "eyeOff" : "eye"} />
+                <span className="sr-only">{showPassword ? "Hide password" : "Show password"}</span>
+              </button>
+            </div>
+          </div>
           {error && <div className="error" role="alert">{error}</div>}
-          <Button disabled={busy}>{busy ? "Working…" : setup ? "Create administrator" : "Sign in"}</Button>
+          <Button disabled={busy}>
+            {busy ? "Working…" : setup ? "Create administrator" : "Sign in"}
+            {!busy && <NavIcon name="arrow" />}
+          </Button>
         </form>
         {!setup && <details className="recovery-help">
           <summary>Forgot your password?</summary>
-          <p>On the computer running Blockstead, open a terminal and run:</p>
+          <p>On the computer running Blockstead, open a terminal and run</p>
           <code>sudo blockstead reset-password</code>
           <p>Using Docker Compose instead? Run <code>docker compose exec blockstead blockstead reset-password</code> from the Blockstead folder.</p>
           <small>You’ll need control of that computer. Resetting the password signs out every existing Blockstead session.</small>
         </details>}
-        <p className="privacy-note"><span aria-hidden="true">◆</span> Blockstead stays on this computer unless you explicitly enable LAN access.</p>
+        <div className="privacy-note">
+          <NavIcon name="shield" />
+          <div><strong>Private by default</strong>
+            <p>Blockstead stays on this computer unless you enable access over your local network.</p>
+          </div>
+        </div>
       </div>
     </section>
   </main>;

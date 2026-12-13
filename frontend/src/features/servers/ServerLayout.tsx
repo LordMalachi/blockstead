@@ -5,6 +5,7 @@ import { api, type ProcessState, type Profile } from "../../api/client";
 import { useEventsConnected } from "../../api/useServerEvents";
 import { Button } from "../../components/Button";
 import { DistroBadge } from "../../components/DistroBadge";
+import { NavIcon } from "../../components/NavIcon";
 import { PageSkeleton } from "../../components/Skeleton";
 import { formatRelativeTime, formatUptime } from "../../lib/format";
 import { useRole } from "../shell/role";
@@ -15,7 +16,8 @@ export function ServerLayout() {
   const { profileId = "" } = useParams();
   const navigate = useNavigate();
   const client = useQueryClient();
-  const section = useLocation().pathname.split("/")[3] ?? "overview";
+  const location = useLocation();
+  const section = location.pathname.split("/")[3] ?? "overview";
   const [notice, setNotice] = useState("");
   const role = useRole();
   const owner = role === "owner";
@@ -53,7 +55,7 @@ export function ServerLayout() {
     : null;
 
   return <>
-    <section className={`hero hero--${scope.state.toLowerCase()}`}>
+    <section className={`hero hero--${scope.state.toLowerCase()}${section === "mods" ? " hero--workshop" : ""}`}>
       <div className="hero-copy">
         <p className="eyebrow">{serverSoftwareIdentity(profile)} · Minecraft {profile.minecraft_version ?? "version not recorded"}</p>
         <h1>{profile.name}</h1>
@@ -68,11 +70,13 @@ export function ServerLayout() {
         </div>
       </div>
       <div className="hero-actions">
-        <label>Active server<select value={profile.id} onChange={event => { void navigate(`/servers/${event.target.value}/${section}`); }}>{profiles.data.map(entry => <option key={entry.id} value={entry.id}>{entry.name} · {entry.distribution}</option>)}</select></label>
+        {owner && location.state === "first-server" && scope.state === "STOPPED" &&
+          <p className="eyebrow">Step 3 of 3 · Review and launch</p>}
+        <label><span>Active server</span><select value={profile.id} onChange={event => { void navigate(`/servers/${event.target.value}/${section}`); }}>{profiles.data.map(entry => <option key={entry.id} value={entry.id}>{entry.name} · {entry.distribution}</option>)}</select></label>
         {owner ? <div className="control-actions" aria-busy={action.isPending}>
-          <Button disabled={action.isPending || !scope.canStart} onClick={() => action.mutate({ endpoint: "/server/start", body: { profile_id: profile.id, mode: "normal" } })}>Start server</Button>
-          <Button className="button--secondary" disabled={action.isPending || !scope.isActive || !["RUNNING", "STARTING", "DEGRADED"].includes(scope.state)} onClick={() => action.mutate({ endpoint: "/server/stop" })}>Stop safely</Button>
-          <Button className="button--secondary" disabled={action.isPending || !scope.isActive || !scope.running} onClick={() => action.mutate({ endpoint: "/server/restart", body: { profile_id: profile.id, mode: "normal" } })}>Restart</Button>
+          <Button disabled={action.isPending || !scope.canStart} onClick={() => action.mutate({ endpoint: "/server/start", body: { profile_id: profile.id, mode: "normal" } })}><NavIcon name="play" />Start server</Button>
+          <Button className="button--secondary" disabled={action.isPending || !scope.isActive || !["RUNNING", "STARTING", "DEGRADED"].includes(scope.state)} onClick={() => action.mutate({ endpoint: "/server/stop" })}><NavIcon name="stop" />Stop safely</Button>
+          <Button className="button--secondary" disabled={action.isPending || !scope.isActive || !scope.running} onClick={() => action.mutate({ endpoint: "/server/restart", body: { profile_id: profile.id, mode: "normal" } })}><NavIcon name="restart" />Restart</Button>
           {scope.isActive && scope.state === "STOPPING" && <Button className="button--danger" disabled={action.isPending} onClick={() => action.mutate({ endpoint: "/server/force-stop" })}>{action.isPending ? "Force stopping…" : "Force stop"}</Button>}
         </div> : <p className="muted-note">View-only account: server controls and raw files are hidden.</p>}
       </div>

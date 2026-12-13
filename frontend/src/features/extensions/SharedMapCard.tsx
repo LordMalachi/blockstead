@@ -22,6 +22,7 @@ export function SharedMapCard({
   map,
   stopped,
   busy,
+  installing = busy,
   install,
   lowResourceBusy = false,
   applyLowResource,
@@ -33,6 +34,7 @@ export function SharedMapCard({
   map?: SharedMapView;
   stopped: boolean;
   busy: boolean;
+  installing?: boolean;
   install: () => void;
   lowResourceBusy?: boolean;
   applyLowResource?: () => void;
@@ -80,7 +82,7 @@ export function SharedMapCard({
         <span>Enable squaremap in the Disabled list below, then start the server.</span>
       </> : <>
         <Button disabled={!stopped || busy} onClick={install}>
-          {busy ? "Installing…" : "Install shared map"}
+          {installing ? "Installing…" : "Install shared map"}
         </Button>
         <small>{stopped ? "Blockstead will select a checksum-verified Modrinth release listed for this server." : "Stop the server before installing the map."}</small>
       </>}

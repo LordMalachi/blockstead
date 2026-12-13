@@ -130,6 +130,8 @@ export function PlayersPanel({ profileId, running }: { profileId: string; runnin
   const roster = useQuery({
     queryKey: ["players-roster", profileId],
     queryFn: () => api<RosterView>(`/profiles/${profileId}/players/roster`),
+    // A join or leave can happen while the owner is watching the console.
+    refetchOnMount: running ? "always" : true,
     refetchInterval: running ? 15_000 : false,
   });
   const preferences = useQuery({

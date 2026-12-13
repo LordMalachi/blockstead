@@ -6,6 +6,7 @@ import { useEventsConnected } from "../../api/useServerEvents";
 import { Button } from "../../components/Button";
 import { DistroBadge } from "../../components/DistroBadge";
 import { FieldNotice } from "../../components/FieldError";
+import { NavIcon } from "../../components/NavIcon";
 import { PageSkeleton } from "../../components/Skeleton";
 import { StatusBadge } from "../../components/StatusBadge";
 import { VoxelEmblem } from "../../components/VoxelEmblem";
@@ -125,9 +126,9 @@ function ServerCard({
     </div>
     {owner && <div className="server-card__actions">
       {scope.isActive && ["RUNNING", "STARTING", "DEGRADED"].includes(scope.state)
-        ? <Button className="button--secondary" onClick={() => onAction("/server/stop")}>Stop safely</Button>
-        : <Button disabled={!scope.canStart} onClick={() => onAction("/server/start", { profile_id: profile.id, mode: "normal" })}>Start server</Button>}
-      <Link className="button button--quiet" to={`/servers/${profile.id}/overview`}>Open workspace</Link>
+        ? <Button className="button--secondary" onClick={() => onAction("/server/stop")}><NavIcon name="stop" />Stop safely</Button>
+        : <Button disabled={!scope.canStart} onClick={() => onAction("/server/start", { profile_id: profile.id, mode: "normal" })}><NavIcon name="play" />Start server</Button>}
+      <Link className="button button--quiet" to={`/servers/${profile.id}/overview`}>Open workspace<NavIcon name="arrow" /></Link>
       <Button className="button--quiet button--small" disabled={scope.isActive} onClick={() => onRemove(profile)}>Remove server</Button>
     </div>}
     {profile.distribution === "unknown" && <small className="warning-note">Blockstead could not identify a launchable server in this folder. Re-import the complete server folder before starting or migrating it.</small>}
@@ -212,6 +213,10 @@ export function ServersPage() {
     },
   });
 
+  function openCreatedServer(id: string) {
+    void navigate(`/servers/${id}/overview`, { state: profiles.data?.length === 0 ? "first-server" : null });
+  }
+
   async function doScan(event: FormEvent) {
     event.preventDefault(); setNotice("");
     try { setScan(await api<ImportScan>("/imports/scan", { method: "POST", body: JSON.stringify({ path }) })); }
@@ -251,7 +256,7 @@ export function ServersPage() {
       uploadFieldErrors.clear();
       setUploadDirectoryOverride(null);
       await client.invalidateQueries({ queryKey: ["profiles"] });
-      void navigate(`/servers/${created.id}/overview`);
+      openCreatedServer(created.id);
     } catch (error) {
       if (uploadId) void api(`/imports/uploads/${uploadId}`, { method: "DELETE" }).catch(() => undefined);
       setUploadProgress(null);
@@ -265,7 +270,7 @@ export function ServersPage() {
       const created = await api<{ id: string }>("/profiles", { method: "POST", body: JSON.stringify({ name: importName, path: scan.canonical_path }) });
       setScan(null);
       await client.invalidateQueries({ queryKey: ["profiles"] });
-      void navigate(`/servers/${created.id}/overview`);
+      openCreatedServer(created.id);
     } catch (error) { setNotice(error instanceof Error ? error.message : "Import failed."); }
   }
 
@@ -287,30 +292,44 @@ export function ServersPage() {
   const protectedCount = settledBackupSummaries.filter(summary => summary.latest !== null).length;
   const upcomingSchedule = earliestSchedule(schedules.data);
 
+  if (profiles.isLoading) return <PageSkeleton label="Loading servers…" />;
+  if (profiles.isError && !profiles.data) {
+    return <section className="card">
+      <h1>Servers</h1>
+      <p className="error" role="alert">{profiles.error.message}</p>
+      <Button onClick={() => void profiles.refetch()}>Retry</Button>
+    </section>;
+  }
+
+  const firstServer = owner && list.length === 0;
   return <>
-    <section className="page-head">
-      <div><p className="eyebrow">Your servers</p><h1>Servers</h1><p>Every Minecraft world Blockstead looks after on this computer. Open one to reach its console, players, schedule, and settings.</p></div>
+    <section className="servers-banner">
+      {firstServer && <p className="eyebrow">Step 2 of 3</p>}
+      <h1>Servers</h1>
+      <p>{firstServer
+        ? "How would you like to set up your first Minecraft server?"
+        : list.length ? "Select a server to open its workspace." : "No servers have been added yet."}</p>
     </section>
     {notice && <div className="error page-notice" role="alert">{notice}</div>}
     {list.length > 0 && <>
       <section className="fleet-strip" aria-label="Server fleet summary">
         <article>
-          <span>Servers</span>
+          <span><NavIcon name="server" />Servers</span>
           <strong>{list.length}</strong>
           <small>1 active host slot</small>
         </article>
         <article>
-          <span>Active server</span>
+          <span><NavIcon name="pulse" />Active server</span>
           <strong>{activeScope ? activeScope.profile.name : "None running"}</strong>
           <small>{activeScope ? (activeUptimeSeconds != null ? `Up ${formatUptime(activeUptimeSeconds)}` : activeScope.state.toLowerCase()) : "Host slot ready"}</small>
         </article>
         <article>
-          <span>Protected worlds</span>
+          <span><NavIcon name="shield" />Protected worlds</span>
           <strong>{backupsSettled ? `${protectedCount} of ${list.length}` : "Checking…"}</strong>
           <small>{backupsSettled ? (protectedCount === list.length ? "Every world has a verified copy" : "Worlds with a verified backup") : "Scanning backup history"}</small>
         </article>
         <article>
-          <span>Next scheduled</span>
+          <span><NavIcon name="clock" />Next scheduled</span>
           <strong>{upcomingSchedule ? formatRelativeTime(upcomingSchedule.at, now) : "No schedule"}</strong>
           <small>{upcomingSchedule ? upcomingSchedule.label : "Manual runs only"}</small>
         </article>
@@ -331,10 +350,10 @@ export function ServersPage() {
       })}</div>
     </>}
     {!owner && <section className="card"><p className="eyebrow">Trusted helper view</p><h2>Operations summary</h2><p>This account can review server health, players, backups, activity, schedules, alerts, performance, and World Care evidence. Server changes, raw files, console access, and recovery actions stay with the owner.</p></section>}
-    {owner && list.length === 0 && <FirstServerChooser value={firstServerPath} onChange={setFirstServerPath} />}
-    {owner && (list.length > 0 || firstServerPath === "create") && <Suspense fallback={<PageSkeleton label="Loading server builder…" />}><ProvisionPanel stopped={hostFree} onCreated={id => { void navigate(`/servers/${id}/overview`); }} /></Suspense>}
+    {firstServer && <FirstServerChooser value={firstServerPath} onChange={setFirstServerPath} />}
+    {owner && (list.length > 0 || firstServerPath === "create") && <Suspense fallback={<PageSkeleton label="Loading server builder…" />}><ProvisionPanel hasServers={list.length > 0} stopped={hostFree} onCreated={openCreatedServer} /></Suspense>}
     {owner && (list.length > 0 || firstServerPath === "import") && <section className="card" id="import-server">
-      <p className="eyebrow">{list.length ? "Add a server" : "First safe workflow"}</p>
+      <p className="eyebrow">{list.length ? "Add a server" : "Existing server"}</p>
       <h2>Import a server folder</h2>
       <p>Choose your complete Minecraft server folder — on your Desktop, in Downloads, or anywhere else on this computer. Blockstead copies it into its managed home, identifies the server type and version, and never changes the original.</p>
       <form className="inline-form" onSubmit={event => { void uploadFolder(event); }}>
@@ -352,7 +371,7 @@ export function ServersPage() {
         {scan && <div className="scan-plan"><h3>Import plan</h3><p>Detected: {scan.distribution} {scan.minecraft_version}</p><ul>{scan.plan.map(item => <li key={item}>{item}</li>)}</ul><Button onClick={() => void importProfile()}>Confirm profile record</Button></div>}
       </details>
     </section>}
-    {owner && (list.length > 0 || firstServerPath === "modpack") && <Suspense fallback={<PageSkeleton label="Loading modpack catalog…" />}><ModpacksPanel stopped={hostFree} onCreated={id => { void navigate(`/servers/${id}/overview`); }} /></Suspense>}
+    {owner && (list.length > 0 || firstServerPath === "modpack") && <Suspense fallback={<PageSkeleton label="Loading modpack catalog…" />}><ModpacksPanel stopped={hostFree} onCreated={openCreatedServer} /></Suspense>}
     {owner && list.length > 0 && <Suspense fallback={<PageSkeleton label="Loading saved setups…" />}><SavedSetupsPanel profiles={list} /></Suspense>}
     {owner && removing && <div className="troubleshooting-confirmation server-removal" role="dialog" aria-modal="true" aria-labelledby="remove-server-heading">
       <div>

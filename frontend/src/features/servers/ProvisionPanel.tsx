@@ -15,7 +15,7 @@ const loaderOptions = [
   { value: "paper", label: "Paper", detail: "Plugin server (optional)" },
 ];
 
-export function ProvisionPanel({ stopped, onCreated }: { stopped: boolean; onCreated: (profileId: string) => void }) {
+export function ProvisionPanel({ stopped, onCreated, hasServers = true }: { stopped: boolean; hasServers?: boolean; onCreated: (profileId: string) => void }) {
   const client = useQueryClient();
   const [distribution, setDistribution] = useState("vanilla");
   const [version, setVersion] = useState("");
@@ -42,11 +42,16 @@ export function ProvisionPanel({ stopped, onCreated }: { stopped: boolean; onCre
   const directoryError = fieldErrors.get("directory_name");
   return <section className="card onboarding-card" id="create-server">
     <div className="section-heading"><div><p className="eyebrow">New server</p><h2>Create a configured profile</h2></div><span>Official sources</span></div>
-    <p>Choose a Minecraft server type. Blockstead downloads the matching server and loader, verifies published checksums when available, and keeps each profile in its own folder.</p>
-    <p className="muted-note"><strong>A new profile always starts with a blank world.</strong> To keep an existing vanilla world, open that server’s <strong>Maintenance</strong> workspace and choose <strong>Create a modded copy</strong>; Blockstead reviews, protects, and transfers the world into the new server. <a href="/servers">Choose an existing server</a>.</p>
+    <p>Blockstead downloads the server and loader into a new folder and verifies checksums when available.</p>
+    {hasServers && <p className="muted-note"><strong>A new profile always starts with a blank world.</strong> To keep an existing vanilla world, open that server’s <strong>Maintenance</strong> workspace and choose <strong>Create a modded copy</strong>. Blockstead reviews, protects, and transfers the world into the new server. <a href="/servers">Choose an existing server</a>.</p>}
     <form className="provision-form" onSubmit={submit}>
       <label>Server type<select value={distribution} onChange={event => { setDistribution(event.target.value); setVersion(""); setLoaderVersion(""); }} aria-label="Server type">{loaderOptions.map(option => <option key={option.value} value={option.value}>{option.label} — {option.detail}</option>)}</select></label>
-      <label>Minecraft version<select value={version} onChange={event => setVersion(event.target.value)} disabled={versions.isLoading || !versions.data?.versions.length} aria-label="Minecraft version"><option value="">{versions.isLoading ? "Loading versions…" : "Choose a version"}</option>{versions.data?.versions.map(item => <option value={item} key={item}>{item}</option>)}</select></label>
+      <label>Minecraft version<select value={version} onChange={event => setVersion(event.target.value)} disabled={versions.isLoading || !versions.data?.versions.length} aria-label="Minecraft version"><option value="">{versions.isLoading ? "Loading versions…" : versions.error ? "Versions unavailable" : "Choose a version"}</option>{versions.data?.versions.map(item => <option value={item} key={item}>{item}</option>)}</select></label>
+      {versions.error && <div className="query-error">
+        <p className="error" role="alert">{versions.error.message}</p>
+        <Button type="button" className="button--secondary button--small" disabled={versions.isFetching}
+          onClick={() => void versions.refetch()}>Retry versions</Button>
+      </div>}
       <label>Profile name<input value={name} onChange={event => { setName(event.target.value); if (!directory || directory === normalizeServerDirectoryName(name)) changeDirectory(normalizeServerDirectoryName(event.target.value)); }} required maxLength={80} {...fieldErrors.controlProps("name")} /></label>
       {nameError && <FieldNotice id={fieldErrors.noticeId("name")} error={nameError} onUseSuggestion={value => setName(value)} />}
       <label>Server folder<input value={directory} onChange={event => changeDirectory(event.target.value)} onBlur={() => changeDirectory(normalizeServerDirectoryName(directory))} pattern="[a-z0-9][a-z0-9_-]*" required maxLength={64} {...fieldErrors.controlProps("directory_name")} /></label>
@@ -55,7 +60,6 @@ export function ProvisionPanel({ stopped, onCreated }: { stopped: boolean; onCre
       <div className="provision-submit"><Button disabled={!stopped || !version || create.isPending}>{create.isPending ? "Creating server…" : "Create server"}</Button><small>The Minecraft EULA is never accepted automatically.</small></div>
     </form>
     {!stopped && <p className="muted-note">Stop the active server before creating another profile.</p>}
-    {versions.error && <p className="error" role="alert">{versions.error.message}</p>}
     {notice && <p className={notice.includes("ready") ? "success" : "error"} role="status">{notice}</p>}
   </section>;
 }

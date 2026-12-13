@@ -92,3 +92,17 @@ test("ignores stale socket onclose after StrictMode cleanup and reconnect", () =
   staleSocket.drop(1006);
   expect(second.result.current).toBe(true);
 });
+
+test("a late restart response cannot replace the live running state", async () => {
+  const client = new QueryClient();
+  renderHook(() => useServerEvents(), { wrapper: wrapperFor(client) });
+  const socket = FakeEventSocket.instances[0];
+  socket.open();
+  const snapshot = client.fetchQuery({
+    queryKey: ["state"],
+    queryFn: () => Promise.resolve({ state: "STARTING" }),
+  });
+  socket.emit("server_state", { state: "RUNNING", profile_id: "p1" });
+  await Promise.allSettled([snapshot]);
+  expect(client.getQueryData(["state"])).toMatchObject({ state: "RUNNING" });
+});

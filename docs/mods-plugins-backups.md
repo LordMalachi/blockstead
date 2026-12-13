@@ -73,7 +73,7 @@ way to resolve those ownership problems.
 
 ## The Extension Workshop
 
-![Extension Workshop with active and disabled mods](screenshots/10-mods-plugins.png)
+![Extension Workshop showing example plugin recommendations](screenshots/10-mods-plugins.png)
 
 Open **Mods and plugins** for the selected server. The workshop knows whether
 your server uses Paper plugins or Fabric, Forge, Quilt, or NeoForge mods. A
@@ -83,12 +83,20 @@ right kind of profile instead of pretending an install will work.
 ### Find something fun
 
 Use **Discover** to search Modrinth, Hangar (for Paper plugins), or CurseForge.
-Blockstead filters projects and releases using the Minecraft version and loader
-for the server you have open. You can search, change catalogs, filter by
-category, sort, page through results, and open **Versions** to choose a specific
-build that declares support for that setup. Metadata can rule out some obvious
-mismatches, but it cannot guarantee that every group of add-ons will work
-together.
+Type a name or purpose to narrow the initial recommendations. Press **Search**
+or Enter to search the selected catalog. To explore without a keyword, pick a
+category or choose **Most downloaded**. **Clear filters** brings back the
+recommendations.
+
+Switch between **Grid view** and **List view** to compare projects. Open
+**Versions** on a search result or **Releases** on a recommendation to check
+the release channel, published date, supported versions, and any listed plugin
+requirements. Blockstead filters results by loader and recorded Minecraft
+version. Test the loadout together to catch conflicts.
+
+If a search fails, the workshop can still show local recommendations matching
+your keyword. These matches ignore catalog filters and sorting. Choose **Try
+again** to repeat the catalog search.
 
 Browsing is always fine. Installing, updating, uploading, enabling, disabling,
 and removing files wait until Minecraft has stopped cleanly. Minecraft loads
@@ -108,7 +116,7 @@ first instead of guessing which jar to fetch.
 
 ### Install files you downloaded
 
-Choose **Install downloaded files** beside Discover. Drop or select up to the
+Choose **Upload** in the workshop navigation. Drop or select up to the
 displayed batch limit of `.jar` files at once. Do **not** extract them. A
 Modrinth `.mrpack` is a complete modpack and belongs in the separate modpack
 import workflow, not here.
@@ -137,9 +145,10 @@ you trust.
 
 ### Keep your loadout tidy
 
-**Manage** separates active files from files you have disabled. Each item shows
-what Blockstead could recognize: version, file name, size, loader, and declared
-Minecraft version information when available.
+**Installed** separates active files from disabled ones. Filter both lists
+locally by name, file name, identifier, or version. Bulk actions still apply
+to the entire loadout. Each entry shows the file size, loader, and declared
+Minecraft compatibility when available.
 
 - **Check for updates** looks for a newer release listed for this setup for
   recognized Modrinth files. Any required dependencies for the chosen update
@@ -180,7 +189,7 @@ if an add-on is new or updated.
 2. Use **Maintenance → Create a modded copy**, read the review, and create the
    separate target.
 3. Review the migration checklist. Reinstall compatible extensions from the
-   filtered catalogs or use **Install downloaded files** without extracting jars.
+   filtered catalogs or use **Upload** without extracting jars.
 4. Resolve every required dependency and apply the reviewed batch.
 5. Accept the Minecraft EULA, then run **Test private startup**.
 6. For modded clients, review and download the player pack; give players its
@@ -260,8 +269,8 @@ first and enter the container path.
 
 ## Help is always nearby
 
-Both workspaces include an **Open extension guide** or **Open backup guide**
-button. Those short guides explain the safe workflow without leaving the page.
+Choose **Workshop guide** or **Open backup guide** for a short walkthrough
+without leaving the page.
 Small question-mark buttons explain project filtering, stopped-server
 locks, live backups, verification, retention, and approved mirror folders.
 

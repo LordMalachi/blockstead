@@ -81,6 +81,9 @@ export function useServerEvents(): boolean {
 
         switch (parsed.type) {
           case "server_state": {
+            // A slower snapshot requested during restart must not overwrite
+            // a newer readiness event with the old STARTING state.
+            void client.cancelQueries({ queryKey: ["state"], exact: true });
             client.setQueryData<ProcessState>(["state"], payload as unknown as ProcessState);
             if (profileId) {
               void client.invalidateQueries({ queryKey: ["runtime", profileId] });

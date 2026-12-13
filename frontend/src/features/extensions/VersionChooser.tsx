@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type CatalogVersion } from "../../api/client";
 import { Button } from "../../components/Button";
-
-export type CatalogSource = "modrinth" | "hangar" | "curseforge";
+import type { CatalogSource } from "./catalog";
 
 const CATALOG_STALE_TIME = 60_000;
 
@@ -11,12 +10,14 @@ export function VersionChooser({
   projectId,
   source,
   locked,
+  manual,
   install,
 }: {
   profileId: string;
   projectId: string;
   source: CatalogSource;
   locked: boolean;
+  manual: boolean;
   install: (versionId: string) => void;
 }) {
   const versions = useQuery({
@@ -24,6 +25,7 @@ export function VersionChooser({
     queryFn: () => api<{ versions: CatalogVersion[] }>(
       `/profiles/${profileId}/catalog/versions?source=${source}&project_id=${encodeURIComponent(projectId)}`,
     ),
+    retry: false,
     staleTime: CATALOG_STALE_TIME,
     refetchOnWindowFocus: false,
   });
@@ -37,20 +39,21 @@ export function VersionChooser({
       {versions.data?.versions.map(version => <li key={version.version_id}>
         <div>
           <strong>{version.version_number ?? version.version_id}</strong>
+          {version.version_type && <span className={version.version_type === "release" ? "release-channel stable" : "release-channel"}>{version.version_type}</span>}
           <small>{[
-            version.version_type,
             version.date_published?.slice(0, 10),
+            version.loaders?.join(", "),
             version.game_versions.length ? `MC ${version.game_versions.join(", ")}` : null,
-            version.required_plugins?.length ? `needs ${version.required_plugins.join(", ")}` : null,
           ].filter(Boolean).join(" · ")}</small>
+          {version.required_plugins?.length ? <small>Requires {version.required_plugins.join(", ")}</small> : null}
         </div>
         {version.external_url
           ? <a className="button button--quiet button--small" href={version.external_url} target="_blank" rel="noreferrer">Get in browser</a>
-          : <Button className="button--secondary button--small" aria-label={`Install version ${version.version_number ?? version.version_id}`} disabled={locked} onClick={() => install(version.version_id)}>Install this version</Button>}
+          : manual ? <small>Manual download only</small> : <Button className="button--secondary button--small" aria-label={`Install version ${version.version_number ?? version.version_id}`} disabled={locked} onClick={() => install(version.version_id)}>Install this version</Button>}
       </li>)}
       {versions.isFetching && <li className="empty-note">Loading versions…</li>}
       {versions.data && !versions.data.versions.length && <li className="empty-note">No releases are listed for this Minecraft version and loader.</li>}
-      {versions.error && <li className="empty-note">{versions.error.message}</li>}
+      {versions.error && <li className="empty-note" role="alert">{versions.error.message}<Button className="button--secondary button--small" onClick={() => void versions.refetch()}>Retry</Button></li>}
     </ul>
   </div>;
 }

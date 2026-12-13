@@ -1,21 +1,22 @@
+import { NavIcon } from "../../components/NavIcon";
+import { SetupArtwork } from "./SetupArtwork";
+
 export type FirstServerPath = "create" | "import" | "modpack";
 
 const choices: Array<{
   value: FirstServerPath;
   title: string;
   detail: string;
-  recommended?: boolean;
 }> = [
   {
     value: "create",
     title: "Create a new server",
-    detail: "Blockstead downloads and configures the server for you.",
-    recommended: true,
+    detail: "Start a fresh world with your choice of server software.",
   },
   {
     value: "import",
     title: "Use an existing server",
-    detail: "Copy an existing Minecraft server folder into Blockstead.",
+    detail: "Bring your world and settings over from a server folder.",
   },
   {
     value: "modpack",
@@ -31,24 +32,19 @@ export function FirstServerChooser({
   value: FirstServerPath;
   onChange: (value: FirstServerPath) => void;
 }) {
-  return <section className="card first-server-guide" aria-labelledby="first-server-title">
-    <p className="eyebrow">First server</p>
-    <h2 id="first-server-title">How would you like to begin?</h2>
-    <p>Choose one setup path. You can add other kinds of servers later.</p>
-    <div className="first-server-choices" role="group" aria-label="First server setup method">
-      {choices.map(choice => <button
-        key={choice.value}
-        type="button"
-        className={`first-server-choice${value === choice.value ? " first-server-choice--active" : ""}`}
-        aria-pressed={value === choice.value}
-        onClick={() => onChange(choice.value)}
-      >
-        <span>
-          <strong>{choice.title}</strong>
-          {choice.recommended && <small>Recommended</small>}
-        </span>
-        <em>{choice.detail}</em>
-      </button>)}
-    </div>
-  </section>;
+  return <div className="first-server-choices" role="group" aria-label="First server setup method">
+    {choices.map(choice => <button
+      key={choice.value}
+      type="button"
+      className={`first-server-choice first-server-choice--${choice.value}`}
+      aria-pressed={value === choice.value}
+      onClick={() => onChange(choice.value)}
+    >
+      <SetupArtwork path={choice.value} />
+      {choice.value === "create" && <small>Recommended</small>}
+      <span className="choice-marker">{value === choice.value && <NavIcon name="check" />}</span>
+      <strong>{choice.title}</strong>
+      <span className="choice-detail">{choice.detail}</span>
+    </button>)}
+  </div>;
 }
